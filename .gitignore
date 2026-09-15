@@ -1,0 +1,16 @@
+/build/
+/tmp/
+
+# Compiler outputs and local editor state
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.suo
+*.user
+/.vs/
+/.idea/
+__pycache__/
+*.pyc
