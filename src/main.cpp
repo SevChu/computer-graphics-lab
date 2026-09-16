@@ -1,22 +1,13 @@
 #include "graphics/types.hpp"
 #include "graphics/rasterize_line.hpp"
-#include "graphics/rasterize_arc.hpp"
-#include "graphics/rasterize_stroke.hpp"
-#include "graphics/arc_segment.hpp"
-#include "graphics/arc_by_endpoints.hpp"
 #include "graphics/canvas.hpp"
 #include "interaction/line_tool.hpp"
-#include "interaction/arc_tool.hpp"
-#include "interaction/arc3_tool.hpp"
 #include "console_encoding.hpp"
 #include "win32_window.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <iostream>
 #include <limits>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -25,320 +16,105 @@
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3 };
-
+// Parse into a temporary value: invalid input must not modify the caller's line.
 bool parseLine(const std::string& input, graphics::LineSegment& line) {
     std::istringstream stream(input);
     graphics::LineSegment candidate;
     if (!(stream >> candidate.start.x >> candidate.start.y
-                 >> candidate.end.x >> candidate.end.y)) return false;
-    stream >> std::ws;
-    if (!stream.eof()) return false;
-    line = candidate;
-    return true;
-}
-
-bool parseArc(const std::string& input, graphics::ArcSegment& arc) {
-    std::istringstream stream(input);
-    graphics::Point center;
-    int radius = 0;
-    double startDeg = 0.0, endDeg = 0.0;
-    if (!(stream >> center.x >> center.y >> radius >> startDeg >> endDeg)) return false;
-    stream >> std::ws;
-    if (!stream.eof() || radius <= 0) return false;
-
-    graphics::ArcSegment candidate;
-    candidate.center        = center;
-    candidate.radius        = radius;
-    candidate.startAngleRad = startDeg * kPi / 180.0;
-    candidate.endAngleRad   = endDeg   * kPi / 180.0;
-    arc = candidate;
-    return true;
-}
-
-// a2 x1 y1 x2 y2 r side：两点 + 半径 + 圆心侧（挑战问题）
-bool parseArcByEndpoints(const std::string& input, graphics::ArcByEndpoints& arc) {
-    std::istringstream stream(input);
-    double radius = 0.0;
-    int side = 1;
-    if (!(stream >> arc.start.x >> arc.start.y >> arc.end.x >> arc.end.y
-                 >> radius >> side)) return false;
-    stream >> std::ws;
-    if (!stream.eof()) return false;
-
-    arc.radius = radius;
-    arc.side = side;
-    return true;
-}
-
-// a3 x1 y1 x2 y2 x3 y3：三点圆弧，弧从起点经第三点走向终点（挑战问题）
-bool parseArcThroughThree(const std::string& input,
-                          graphics::ArcThroughThreePoints& arc) {
-    std::istringstream stream(input);
-    if (!(stream >> arc.start.x >> arc.start.y
-                 >> arc.end.x >> arc.end.y
-                 >> arc.through.x >> arc.through.y)) return false;
-    stream >> std::ws;
-    return stream.eof();
-}
-
-// w n：设置线宽（1..kMaxStrokeWidth）
-bool parseWidth(const std::string& input, int& width) {
-    std::istringstream stream(input);
-    int value = 0;
-    if (!(stream >> value)) return false;
-    stream >> std::ws;
-    if (!stream.eof()) return false;
-    width = value;
-    return true;
-}
-
-// rgb r g b：设置颜色分量（0..255）
-bool parseColor(const std::string& input, graphics::Color& color) {
-    std::istringstream stream(input);
-    int r = 0, g = 0, b = 0;
-    if (!(stream >> r >> g >> b)) return false;
-    stream >> std::ws;
-    if (!stream.eof() || r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255) {
+                 >> candidate.end.x >> candidate.end.y)) {
         return false;
     }
-    color = graphics::Color{static_cast<std::uint8_t>(r),
-                            static_cast<std::uint8_t>(g),
-                            static_cast<std::uint8_t>(b)};
-    return true;
-}
 
-bool isFullCircle(double startRad, double endRad) {
-    const double s = std::fmod(startRad, 2.0 * kPi);
-    const double e = std::fmod(endRad, 2.0 * kPi);
-    return std::fabs(s - e) < 1e-9;
+    stream >> std::ws;
+    if (!stream.eof()) {
+        return false;
+    }
+
+    line = candidate;
+    return true;
 }
 
 } // namespace
 
 int main() {
     ConsoleEncoding consoleEncoding;
-
+    // Keep geometric objects, not just the pixels that will represent them.
     std::vector<graphics::LineSegment> lines;
-    std::vector<graphics::ArcSegment>  arcs;
-    std::vector<graphics::ArcByEndpoints>       arcsByEndpoints;
-    std::vector<graphics::ArcThroughThreePoints> arcsThroughThree;
     graphics::Canvas canvas(800, 600);
     interaction::LineTool lineTool;
-    interaction::ArcTool  arcTool;
-    interaction::Arc3Tool arc3Tool;
-    graphics::StrokeStyle currentStyle;
-    DrawMode mode = DrawMode::Line;
 
-    std::cout << "计算机图形学实验一：Bresenham 直线 / 圆弧像素生成\n"
-              << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
-              << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
-              << "  角度按屏幕逆时针：0° 右，90° 上，180° 左，-90° 下。\n"
-              << "  起始角 = 终止角（或相差 360°）时绘制整圆。\n"
-              << "三点圆弧模式：用鼠标依次点击起点、终点、弧上一点。\n"
-              << "挑战问题（任意模式可输入）：\n"
-              << "  a2 x1 y1 x2 y2 r side  两点+半径画弧，side=±1 选圆心侧\n"
-              << "  a3 x1 y1 x2 y2 x3 y3  三点画弧，弧从起点经第三点走向终点\n"
-              << "样式命令：w n 设置线宽，ls solid|dash 设置线型，rgb r g b 设置颜色。\n"
-              << "点击顶部按钮或输入 m 切换模式（直线→圆弧→三点圆弧）。\n"
-              << "输入 c 清空，输入 q 退出。\n"
-              << "鼠标：直线两次点击；圆弧三次点击（圆心→起点→终点）；\n"
-              << "      三点圆弧三次点击（起点→终点→弧上一点）。\n";
+    std::cout << "计算机图形学实验一：Bresenham 直线像素生成\n"
+              << "坐标约定：左上角为原点，x 向右增大，y 向下增大。\n"
+              << "请输入四个整数：起点 x、起点 y、终点 x、终点 y。\n"
+              << "输入示例：20 30 180 90\n"
+              << "每个坐标的整数范围：[" << std::numeric_limits<int>::min()
+              << "，" << std::numeric_limits<int>::max() << "]。\n"
+              << "画布为800×600像素，可见范围：x=0～799，y=0～599。\n"
+              << "默认样式为黑色、实线、宽度 1 像素。画布外的像素不显示。\n"
+              << "每条线段最多生成 " << graphics::kMaxLinePixels << " 个像素。\n"
+              << "请在本控制台输入坐标，结果会出现在独立画布窗口中。\n"
+              << "也可以在画布内左键点击两次：先选起点，再选终点。\n"
+              << "窗口标题会提示选点状态；画布内右键或 Esc 取消未完成的选点。\n"
+              << "输入 c 清空画布，输入 q 或关闭画布窗口退出程序。\n";
 
-    // 中心线 → 线型/线宽覆盖 → 画布；返回覆盖像素数，失败返回 nullopt。
-    const auto drawCoverage = [&](const std::vector<graphics::Point>& centerline,
-                                  const graphics::StrokeStyle& stroke,
-                                  bool closed,
-                                  const char* what) -> std::optional<std::size_t> {
-        std::vector<graphics::Point> coverage;
-        try {
-            coverage = graphics::rasterizeStroke(centerline, stroke, closed);
-        } catch (const std::length_error&) {
-            std::cout << what << "的覆盖像素超过上限；本条图形未保存。\n";
-            return std::nullopt;
-        }
-        for (const auto pixel : coverage) canvas.setPixel(pixel, stroke.color);
-        return coverage.size();
-    };
-
+    // Shared submission path: neither rasterization nor display knows whether
+    // these endpoints came from the keyboard or from two mouse clicks.
     const auto submitLine = [&](const graphics::LineSegment& line) {
-        std::vector<graphics::Point> centerline;
+        std::vector<graphics::Point> pixels;
         try {
-            centerline = graphics::rasterizeLine(line.start, line.end);
+            pixels = graphics::rasterizeLine(line.start, line.end);
         } catch (const std::length_error&) {
-            std::cout << "线段过长；本条线段未保存。\n";
+            std::cout << "线段过长：预计像素数超过 " << graphics::kMaxLinePixels
+                      << "，请缩短端点间距；本条线段未保存。\n";
             return false;
         }
-        const auto coverageCount = drawCoverage(centerline, line.stroke, false, "线段");
-        if (!coverageCount) return false;
+
         lines.push_back(line);
-        std::cout << "已保存第 " << lines.size() << " 条线段，线宽 "
-                  << line.stroke.width << "，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
-    };
-
-    const auto submitArc = [&](const graphics::ArcSegment& arc) {
-        std::vector<graphics::Point> centerline;
-        try {
-            centerline = graphics::rasterizeArc(arc.center, arc.radius,
-                                                arc.startAngleRad, arc.endAngleRad);
-        } catch (const std::length_error&) {
-            std::cout << "圆弧半径过大；本条圆弧未保存。\n";
-            return false;
+        std::size_t visibleCount = 0;
+        for (const auto pixel : pixels) {
+            if (canvas.setPixel(pixel, line.stroke.color)) ++visibleCount;
         }
-        const bool closed = isFullCircle(arc.startAngleRad, arc.endAngleRad);
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, closed, "圆弧");
-        if (!coverageCount) return false;
-        arcs.push_back(arc);
-        std::cout << "已保存第 " << arcs.size() << " 条圆弧，半径 "
-                  << arc.radius << "，中心线 " << centerline.size()
-                  << " 个像素，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
-    };
+        std::cout << "已保存第 " << lines.size()
+                  << " 条线段：(" << line.start.x << ", " << line.start.y << ") -> ("
+                  << line.end.x << ", " << line.end.y << ")\n";
 
-    const auto submitArcByEndpoints = [&](const graphics::ArcByEndpoints& arc) {
-        std::vector<graphics::Point> centerline;
-        try {
-            centerline = graphics::rasterizeArc(arc);
-        } catch (const std::invalid_argument& error) {
-            std::cout << "两点圆弧无解：" << error.what() << '\n';
-            return false;
-        } catch (const std::length_error&) {
-            std::cout << "两点圆弧超过像素上限；本条圆弧未保存。\n";
-            return false;
+        std::cout << "共生成 " << pixels.size() << " 个像素，按输入起点到终点排列：\n";
+        constexpr std::size_t previewLimit = 12;
+        const auto previewCount = std::min(pixels.size(), previewLimit);
+        for (std::size_t i = 0; i < previewCount; ++i) {
+            if (i != 0) {
+                std::cout << " -> ";
+            }
+            std::cout << '(' << pixels[i].x << ", " << pixels[i].y << ')';
         }
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, false, "圆弧");
-        if (!coverageCount) return false;
-        arcsByEndpoints.push_back(arc);
-        std::cout << "已保存第 " << arcsByEndpoints.size()
-                  << " 条两点圆弧，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
-    };
-
-    const auto submitArcThroughThree = [&](const graphics::ArcThroughThreePoints& arc) {
-        std::vector<graphics::Point> centerline;
-        try {
-            centerline = graphics::rasterizeArc(arc);
-        } catch (const std::invalid_argument& error) {
-            std::cout << "三点圆弧无解：" << error.what() << '\n';
-            return false;
-        } catch (const std::length_error&) {
-            std::cout << "三点圆弧超过像素上限；本条圆弧未保存。\n";
-            return false;
+        if (pixels.size() > previewLimit) {
+            std::cout << " ...（其余像素省略；终点为 "
+                      << pixels.back().x << ", " << pixels.back().y << "）";
         }
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, false, "圆弧");
-        if (!coverageCount) return false;
-        arcsThroughThree.push_back(arc);
-        std::cout << "已保存第 " << arcsThroughThree.size()
-                  << " 条三点圆弧，覆盖 " << *coverageCount << " 个像素。\n";
+        std::cout << '\n';
+        std::cout << "其中 " << visibleCount << " 个像素位于画布内，"
+                  << pixels.size() - visibleCount << " 个位于画布外。\n";
         return true;
-    };
-
-    const auto switchMode = [&]() {
-        mode = (mode == DrawMode::Line) ? DrawMode::Arc
-             : (mode == DrawMode::Arc)  ? DrawMode::Arc3
-                                        : DrawMode::Line;
-        lineTool.cancel();
-        arcTool.cancel();
-        arc3Tool.cancel();
-        std::cout << "已切换到"
-                  << (mode == DrawMode::Line ? "直线"
-                      : mode == DrawMode::Arc ? "圆弧" : "三点圆弧")
-                  << "模式。\n";
     };
 
     const auto handleInput = [&](const std::string& input) {
         if (input == "q" || input == "Q") return false;
-        if (input == "m" || input == "M") { switchMode(); return true; }
         if (input == "c" || input == "C") {
-            lines.clear(); arcs.clear();
-            arcsByEndpoints.clear(); arcsThroughThree.clear();
+            lines.clear();
             canvas.clear();
-            lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
-            std::cout << "已清空画布和图形数据。\n";
+            lineTool.cancel();
+            std::cout << "已清空画布和线段数据。\n";
             return true;
         }
-
-        // ---- 样式命令（任意模式可用）----
-        if (input.rfind("w ", 0) == 0) {
-            int width = 0;
-            if (!parseWidth(input, width) || width < 1
-                || width > graphics::kMaxStrokeWidth) {
-                std::cout << "输入无效：线宽需为 1.." << graphics::kMaxStrokeWidth
-                          << " 的整数。\n";
-            } else {
-                currentStyle.width = width;
-                std::cout << "线宽已设置为 " << width << "。\n";
-            }
+        graphics::LineSegment line;
+        if (!parseLine(input, line)) {
+            std::cout << "输入无效：请用空格分隔四个范围内的整数，不要附加其他内容。\n";
             return true;
         }
-        if (input.rfind("ls ", 0) == 0) {
-            const std::string value = input.substr(3);
-            if (value == "solid") {
-                currentStyle.lineStyle = graphics::LineStyle::Solid;
-                std::cout << "线型已设置为实线。\n";
-            } else if (value == "dash") {
-                currentStyle.lineStyle = graphics::LineStyle::Dashed;
-                std::cout << "线型已设置为虚线。\n";
-            } else {
-                std::cout << "输入无效：线型只能是 solid 或 dash。\n";
-            }
-            return true;
-        }
-        if (input.rfind("rgb ", 0) == 0) {
-            graphics::Color color;
-            if (!parseColor(input, color)) {
-                std::cout << "输入无效：颜色需为三个 0..255 的整数。\n";
-            } else {
-                currentStyle.color = color;
-                std::cout << "颜色已设置为 (" << int(color.red) << ", "
-                          << int(color.green) << ", " << int(color.blue) << ")。\n";
-            }
-            return true;
-        }
-
-        // ---- 挑战问题：端点指定的圆弧段 ----
-        if (input.rfind("a2 ", 0) == 0) {
-            graphics::ArcByEndpoints arc;
-            if (!parseArcByEndpoints(input, arc)) {
-                std::cout << "输入无效：a2 需要 x1 y1 x2 y2 半径 side(±1)。\n";
-            } else {
-                arc.stroke = currentStyle;
-                submitArcByEndpoints(arc);
-            }
-            return true;
-        }
-        if (input.rfind("a3 ", 0) == 0) {
-            graphics::ArcThroughThreePoints arc;
-            if (!parseArcThroughThree(input, arc)) {
-                std::cout << "输入无效：a3 需要 x1 y1 x2 y2 x3 y3。\n";
-            } else {
-                arc.stroke = currentStyle;
-                submitArcThroughThree(arc);
-            }
-            return true;
-        }
-
-        if (mode == DrawMode::Line) {
-            graphics::LineSegment line;
-            if (!parseLine(input, line)) {
-                std::cout << "输入无效：直线模式需要 4 个整数（x1 y1 x2 y2）。\n";
-            } else {
-                line.stroke = currentStyle;
-                if (submitLine(line)) { lineTool.cancel(); }
-            }
-        } else if (mode == DrawMode::Arc) {
-            graphics::ArcSegment arc;
-            if (!parseArc(input, arc)) {
-                std::cout << "输入无效：圆弧模式需要 x y 半径 起始角度和终点角度。\n";
-            } else {
-                arc.stroke = currentStyle;
-                if (submitArc(arc)) { arcTool.cancel(); }
-            }
-        } else {
-            std::cout << "三点圆弧模式请用鼠标依次点击起点、终点、弧上一点；"
-                         "键盘请输入 a3 x1 y1 x2 y2 x3 y3。\n";
+        if (submitLine(line)) {
+            // A completed keyboard command ends any unfinished mouse gesture.
+            if (lineTool.start()) std::cout << "已取消此前未完成的鼠标选点。\n";
+            lineTool.cancel();
         }
         return true;
     };
@@ -351,104 +127,37 @@ int main() {
             if (keepRunning) std::cout << "> " << std::flush;
             return keepRunning;
         };
-
         callbacks.onCanvasClick = [&](graphics::Point point) {
             std::cout << '\n';
-            if (mode == DrawMode::Line) {
-                const auto line = lineTool.click(point);
-                if (line) {
-                    graphics::LineSegment styled = *line;
-                    styled.stroke = currentStyle;
-                    submitLine(styled);
-                } else {
-                    std::cout << "已选择起点，请选择终点；右键取消。\n";
-                }
-            } else if (mode == DrawMode::Arc) {
-                const auto arc = arcTool.click(point);
-                if (arc) {
-                    graphics::ArcSegment styled = *arc;
-                    styled.stroke = currentStyle;
-                    submitArc(styled);
-                } else if (arcTool.state() == interaction::ArcTool::State::HaveCenter) {
-                    std::cout << "已选择圆心，请选择圆弧起点。\n";
-                } else if (arcTool.state() == interaction::ArcTool::State::HaveStart) {
-                    std::cout << "已选择圆弧起点，请选择圆弧终点。\n";
-                }
+            const auto line = lineTool.click(point);
+            if (line) {
+                submitLine(*line);
             } else {
-                const auto arc = arc3Tool.click(point);
-                if (arc) {
-                    graphics::ArcThroughThreePoints styled = *arc;
-                    styled.stroke = currentStyle;
-                    submitArcThroughThree(styled);
-                } else if (arc3Tool.state() == interaction::Arc3Tool::State::HaveStart) {
-                    std::cout << "已选择圆弧起点，请选择圆弧终点。\n";
-                } else if (arc3Tool.state() == interaction::Arc3Tool::State::HaveEnd) {
-                    std::cout << "已选择终点，请点击圆弧要经过的一点。\n";
-                }
+                std::cout << "已选择起点：(" << point.x << ", " << point.y
+                          << ")，请左键选择终点；右键或 Esc 取消。\n";
             }
             std::cout << "> " << std::flush;
         };
-
         callbacks.onCancel = [&] {
-            lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
-            std::cout << "\n已取消当前选点。\n> " << std::flush;
+            if (lineTool.start()) {
+                lineTool.cancel();
+                std::cout << "\n已取消选点，下一次左键点击将选择新的起点。\n> " << std::flush;
+            }
         };
-
         callbacks.title = [&] {
-            if (mode == DrawMode::Line) {
-                if (lineTool.start()) {
-                    const auto start = *lineTool.start();
-                    return std::wstring(L"图形学实验一｜直线模式｜起点 (")
-                        + std::to_wstring(start.x) + L", " + std::to_wstring(start.y)
-                        + L")，请选择终点";
-                }
-                return std::wstring(L"图形学实验一｜直线模式｜左键选择起点");
+            if (lineTool.start()) {
+                const auto start = *lineTool.start();
+                return std::wstring(L"图形学实验一｜起点 (") + std::to_wstring(start.x)
+                    + L", " + std::to_wstring(start.y) + L")，请选择终点；右键/Esc取消";
             }
-            if (mode == DrawMode::Arc) {
-                switch (arcTool.state()) {
-                case interaction::ArcTool::State::Idle:
-                    return std::wstring(L"图形学实验一｜圆弧模式｜左键选择圆心");
-                case interaction::ArcTool::State::HaveCenter:
-                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧起点");
-                case interaction::ArcTool::State::HaveStart:
-                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧终点");
-                }
-            }
-            switch (arc3Tool.state()) {
-            case interaction::Arc3Tool::State::Idle:
-                return std::wstring(L"图形学实验一｜三点圆弧模式｜左键选择起点");
-            case interaction::Arc3Tool::State::HaveStart:
-                return std::wstring(L"图形学实验一｜三点圆弧模式｜请选择终点");
-            case interaction::Arc3Tool::State::HaveEnd:
-                return std::wstring(L"图形学实验一｜三点圆弧模式｜请点击弧上一点");
-            }
-            return std::wstring(L"图形学实验一");
+            return std::wstring(L"图形学实验一｜左键选择起点；也可在控制台输入坐标");
         };
-
-        callbacks.buttonLabel = [&] {
-            switch (mode) {
-            case DrawMode::Line:
-                return std::wstring(L"模式：直线（点击切换到圆弧）");
-            case DrawMode::Arc:
-                return std::wstring(L"模式：圆弧（点击切换到三点圆弧）");
-            case DrawMode::Arc3:
-                return std::wstring(L"模式：三点圆弧（点击切换到直线）");
-            }
-            return std::wstring(L"图形学实验一");
-        };
-
-        callbacks.onButtonClick = [&] {
-            switchMode();
-            std::cout << "> " << std::flush;
-        };
-
         platform::runCanvasWindow(canvas, std::move(callbacks));
     } catch (const std::exception& error) {
         std::cerr << "程序运行失败：" << error.what() << '\n';
         return 1;
     }
 
-    std::cout << "退出时共有 " << lines.size() << " 条线段、"
-              << arcs.size() + arcsByEndpoints.size() + arcsThroughThree.size()
-              << " 条圆弧。\n";
+    std::cout << "退出时共有 " << lines.size()
+              << " 条线段。数据仅保存在运行时内存中，退出后不保留。\n";
 }

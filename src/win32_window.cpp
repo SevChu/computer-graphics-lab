@@ -18,13 +18,6 @@ namespace {
 constexpr UINT kInputReady = WM_APP + 1;
 constexpr wchar_t kWindowClass[] = L"GraphicsLabPixelCanvas";
 
-// 新增：顶部工具栏与按钮布局
-constexpr int kToolbarHeight = 44;
-constexpr int kButtonLeft    = 8;
-constexpr int kButtonTop     = 7;
-constexpr int kButtonRight   = 300;
-constexpr int kButtonBottom  = 39;
-
 struct Lock {
     explicit Lock(SRWLOCK& value) : value_(value) { AcquireSRWLockExclusive(&value_); }
     ~Lock() { ReleaseSRWLockExclusive(&value_); }
@@ -54,6 +47,8 @@ void enqueue(WindowState& state, std::string line) {
     PostMessageW(state.window, kInputReady, 0, 0);
 }
 
+// Console reading is the only worker-thread operation. It never changes the
+// canvas or geometry: completed lines go to the window's message queue.
 DWORD WINAPI readConsoleLines(void* parameter) {
     auto& state = *static_cast<WindowState*>(parameter);
     try {
@@ -140,38 +135,22 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 
     switch (message) {
     case WM_LBUTTONDOWN:
-        try {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
-            if (y < kToolbarHeight) {
-                // 点击工具栏区域
-                if (x >= kButtonLeft && x < kButtonRight
-                    && y >= kButtonTop && y < kButtonBottom
-                    && state->callbacks.onButtonClick) {
-                    state->callbacks.onButtonClick();
-                }
-            } else {
-                // 点击画布区域，y 需要减去工具栏高度
-                const graphics::Point point{x, y - kToolbarHeight};
-                if (point.x >= 0 && point.x < state->canvas.width()
-                    && point.y >= 0 && point.y < state->canvas.height()
-                    && state->callbacks.onCanvasClick) {
-                    state->callbacks.onCanvasClick(point);
-                }
-            }
-            refreshWindow(*state);
-        } catch (...) {
-            state->windowError = std::current_exception();
-            DestroyWindow(window);
-        }
-        return 0;
     case WM_RBUTTONDOWN:
     case WM_KEYDOWN:
         if (message == WM_KEYDOWN && wParam != VK_ESCAPE) {
             return DefWindowProcW(window, message, wParam, lParam);
         }
         try {
-            if (state->callbacks.onCancel) state->callbacks.onCancel();
+            if (message == WM_LBUTTONDOWN) {
+                const graphics::Point point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                if (point.x >= 0 && point.x < state->canvas.width()
+                    && point.y >= 0 && point.y < state->canvas.height()
+                    && state->callbacks.onCanvasClick) {
+                    state->callbacks.onCanvasClick(point);
+                }
+            } else if (state->callbacks.onCancel) {
+                state->callbacks.onCancel();
+            }
             refreshWindow(*state);
         } catch (...) {
             state->windowError = std::current_exception();
@@ -189,48 +168,23 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         const HDC dc = BeginPaint(window, &paint);
-
-        // 1. 绘制工具栏背景
-        RECT toolbarRect{0, 0, state->canvas.width(), kToolbarHeight};
-        HBRUSH toolbarBrush = CreateSolidBrush(RGB(240, 240, 240));
-        FillRect(dc, &toolbarRect, toolbarBrush);
-        DeleteObject(toolbarBrush);
-
-        // 2. 绘制按钮本体
-        RECT buttonRect{kButtonLeft, kButtonTop, kButtonRight, kButtonBottom};
-        HBRUSH buttonBrush = CreateSolidBrush(RGB(255, 255, 255));
-        FillRect(dc, &buttonRect, buttonBrush);
-        DeleteObject(buttonBrush);
-        FrameRect(dc, &buttonRect,
-                  static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-
-        // 3. 绘制按钮文字
-        if (state->callbacks.buttonLabel) {
-            const std::wstring label = state->callbacks.buttonLabel();
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(0, 0, 0));
-            DrawTextW(dc, label.c_str(), -1, &buttonRect,
-                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-
-        // 4. 将画布绘制在工具栏下方
         BITMAPINFO bitmap{};
-        bitmap.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-        bitmap.bmiHeader.biWidth       = state->canvas.width();
-        bitmap.bmiHeader.biHeight      = -state->canvas.height();
-        bitmap.bmiHeader.biPlanes      = 1;
-        bitmap.bmiHeader.biBitCount    = 32;
+        bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bitmap.bmiHeader.biWidth = state->canvas.width();
+        // Negative height displays row 0 at the top, matching our coordinates.
+        bitmap.bmiHeader.biHeight = -state->canvas.height();
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
         bitmap.bmiHeader.biCompression = BI_RGB;
-        SetDIBitsToDevice(dc, 0, kToolbarHeight,
-                          state->canvas.width(), state->canvas.height(),
-                          0, 0, 0, state->canvas.height(),
-                          state->canvas.pixels().data(),
-                          &bitmap, DIB_RGB_COLORS);
+        // Transfer our pixels 1:1. No system line-drawing primitive is used.
+        SetDIBitsToDevice(dc, 0, 0, state->canvas.width(), state->canvas.height(),
+                         0, 0, 0, state->canvas.height(), state->canvas.pixels().data(),
+                         &bitmap, DIB_RGB_COLORS);
         EndPaint(window, &paint);
         return 0;
     }
     case WM_ERASEBKGND:
-        return 1;
+        return 1; // WM_PAINT transfers the entire persistent canvas.
     case WM_CLOSE:
         DestroyWindow(window);
         return 0;
@@ -246,6 +200,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 } // namespace
 
 void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
+    // Avoid legacy DPI virtualization on the primary/system-DPI display.
     SetProcessDPIAware();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW windowClass{};
@@ -258,10 +213,9 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     }
 
     WindowState state{canvas, std::move(callbacks)};
+    // Fix the client area to the canvas dimensions; keep move/minimize/close.
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-
-    // 窗口客户区高度 = 画布高度 + 工具栏高度
-    RECT bounds{0, 0, canvas.width(), canvas.height() + kToolbarHeight};
+    RECT bounds{0, 0, canvas.width(), canvas.height()};
     AdjustWindowRectEx(&bounds, style, FALSE, 0);
     state.window = CreateWindowExW(0, kWindowClass,
         L"计算机图形学实验一 — 画布（坐标请在控制台输入）", style,
@@ -296,6 +250,8 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     }
 
     state.stopping.store(true);
+    // Repeated cancellation covers the narrow race between the stop check and
+    // entering ReadFile. Never detach a reader that refers to local state.
     while (WaitForSingleObject(reader, 20) == WAIT_TIMEOUT) {
         CancelSynchronousIo(reader);
     }
