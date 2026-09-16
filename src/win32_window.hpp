@@ -18,6 +18,9 @@ struct WindowCallbacks {
     std::function<void(graphics::Point)> onCanvasClick;
     std::function<void()> onCancel;
     std::function<std::wstring()> title;
+    //新增顶部工具栏按钮
+    std::function<std::wstring()> buttonLabel;
+    std::function<void()> onButtonClick;
 };
 
 // Displays a fixed-size canvas while console input remains available.

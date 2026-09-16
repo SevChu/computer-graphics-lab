@@ -10,14 +10,25 @@ $taskCompiler = Get-Command g++ -ErrorAction Stop
 $taskBuildDir = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Force -Path $taskBuildDir | Out-Null
 
-& $taskCompiler.Source -std=c++17 -Wall -Wextra -Wpedantic -g -finput-charset=UTF-8 -fexec-charset=UTF-8 -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 `
-    -I (Join-Path $PSScriptRoot 'include') `
-    (Join-Path $PSScriptRoot 'src\main.cpp') `
-    (Join-Path $PSScriptRoot 'src\rasterize_line.cpp') `
-    (Join-Path $PSScriptRoot 'src\canvas.cpp') `
-    (Join-Path $PSScriptRoot 'src\win32_window.cpp') `
-    -luser32 -lgdi32 `
-    -o (Join-Path $taskBuildDir $OutputName)
+$taskCommonFlags = @('-std=c++17', '-Wall', '-Wextra', '-Wpedantic', '-g',
+    '-finput-charset=UTF-8', '-fexec-charset=UTF-8',
+    '-I', (Join-Path $PSScriptRoot 'include'))
+
+$taskAppSources = @(
+    'src\main.cpp',
+    'src\rasterize_line.cpp',
+    'src\rasterize_arc.cpp',
+    'src\rasterize_stroke.cpp',
+    'src\arc_by_endpoints.cpp',
+    'src\arc_tool.cpp',
+    'src\canvas.cpp',
+    'src\win32_window.cpp'
+) | ForEach-Object { Join-Path $PSScriptRoot $_ }
+
+& $taskCompiler.Source @taskCommonFlags '-DUNICODE' '-D_UNICODE' '-D_WIN32_WINNT=0x0601' `
+    $taskAppSources `
+    '-luser32' '-lgdi32' `
+    '-o' (Join-Path $taskBuildDir $OutputName)
 
 if ($LASTEXITCODE -ne 0) {
     throw "C++ build failed with exit code $LASTEXITCODE."
@@ -26,19 +37,27 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "Built: $taskBuildDir\$OutputName"
 
 if ($Test) {
-    foreach ($taskTestName in @('rasterize_line_test', 'canvas_test', 'line_tool_test')) {
-        & $taskCompiler.Source -std=c++17 -Wall -Wextra -Wpedantic -g -finput-charset=UTF-8 -fexec-charset=UTF-8 `
-            -I (Join-Path $PSScriptRoot 'include') `
-            (Join-Path $PSScriptRoot "tests\$taskTestName.cpp") `
-            (Join-Path $PSScriptRoot 'src\rasterize_line.cpp') `
-            (Join-Path $PSScriptRoot 'src\canvas.cpp') `
-            -o (Join-Path $taskBuildDir "$taskTestName.exe")
+    # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
+    $taskTestSources = @{
+        'rasterize_line_test'    = @('src\rasterize_line.cpp')
+        'canvas_test'            = @('src\canvas.cpp', 'src\rasterize_line.cpp')
+        'line_tool_test'         = @()
+        'arc3_tool_test'         = @()
+        'rasterize_arc_test'     = @('src\rasterize_arc.cpp')
+        'rasterize_stroke_test'  = @('src\rasterize_stroke.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp')
+        'arc_by_endpoints_test'  = @('src\arc_by_endpoints.cpp')
+    }
+    foreach ($taskTestName in $taskTestSources.Keys) {
+        $taskSources = @((Join-Path $PSScriptRoot "tests\$taskTestName.cpp"))
+        $taskSources += $taskTestSources[$taskTestName] | ForEach-Object { Join-Path $PSScriptRoot $_ }
+        & $taskCompiler.Source @taskCommonFlags $taskSources `
+            '-o' (Join-Path $taskBuildDir "$taskTestName.exe")
         if ($LASTEXITCODE -ne 0) {
-            throw "Test build failed with exit code $LASTEXITCODE."
+            throw "Test build failed for $taskTestName with exit code $LASTEXITCODE."
         }
         & (Join-Path $taskBuildDir "$taskTestName.exe")
         if ($LASTEXITCODE -ne 0) {
-            throw "Tests failed with exit code $LASTEXITCODE."
+            throw "Tests failed for $taskTestName with exit code $LASTEXITCODE."
         }
     }
 }
