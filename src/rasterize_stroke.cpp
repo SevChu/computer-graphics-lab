@@ -1,127 +1,94 @@
 #include "graphics/rasterize_stroke.hpp"
+#include "graphics/rasterize_line.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace graphics {
-namespace {
-
-// 沿路径累计距离，保留落在虚线实段内的中心线像素。
-// 节奏总是从路径起点开始、按总周期取模，因此闭合路径（整圆）在接缝处
-// 的实段与整圈起点自然衔接，无需额外处理。
-std::vector<Point> applyDashPattern(const std::vector<Point>& centerline) {
-    const double period = kDefaultDashOn + kDefaultDashOff;
-    std::vector<Point> shown;
-    shown.reserve(centerline.size());
-    double distance = 0.0;
-    for (std::size_t i = 0; i < centerline.size(); ++i) {
-        if (i > 0) {
-            const double dx = double(centerline[i].x) - centerline[i - 1].x;
-            const double dy = double(centerline[i].y) - centerline[i - 1].y;
-            distance += std::hypot(dx, dy);
-        }
-        const double phase = std::fmod(distance, period);
-        if (phase < kDefaultDashOn) {
-            shown.push_back(centerline[i]);
-        }
-    }
-    return shown;
-}
-
-// 把保留下来的中心线像素沿法向扩展为 width 像素宽的覆盖像素。
-// 每个像素用前后邻居估计切向，法向两侧对称取 offset = k-(w-1)/2。
-std::vector<Point> expandWidth(const std::vector<Point>& centerline,
-                               int width,
-                               bool closed) {
-    const std::size_t n = centerline.size();
-    const double half = (width - 1) / 2.0;
-
-    // 先去重计数估算上限，避免恶意输入先耗尽内存。
-    // （中心线本身有序且无重复，此处按长度直接估算即可。）
-    const std::uint64_t estimate = std::uint64_t(n) * std::uint64_t(width);
-    if (estimate > kMaxStrokePixels) {
-        throw std::length_error("Stroke coverage exceeds the pixel limit.");
-    }
-
-    std::vector<std::pair<int, int>> raw;
-    raw.reserve(static_cast<std::size_t>(estimate));
-
-    // 闭合路径首尾相接，邻居按下标环绕；非闭合端点用单侧邻居。
-    auto prevIndex = [&](std::size_t i) {
-        return i > 0 ? i - 1 : (closed ? n - 1 : 0);
-    };
-    auto nextIndex = [&](std::size_t i) {
-        return i + 1 < n ? i + 1 : (closed ? 0 : n - 1);
-    };
-
-    for (std::size_t i = 0; i < n; ++i) {
-        const Point& current = centerline[i];
-        const Point& prev = centerline[prevIndex(i)];
-        const Point& next = centerline[nextIndex(i)];
-
-        double tx = double(next.x) - prev.x;
-        double ty = double(next.y) - prev.y;
-        const double length = std::hypot(tx, ty);
-        if (length == 0.0) {
-            // 退化点（理论上前述模块不产生），跳过不影响其余部分。
-            continue;
-        }
-        tx /= length;
-        ty /= length;
-        const double nx = -ty; // 单位法向
-        const double ny = tx;
-
-        for (int k = 0; k < width; ++k) {
-            const double offset = k - half;
-            const int px = current.x + static_cast<int>(std::lround(offset * nx));
-            const int py = current.y + static_cast<int>(std::lround(offset * ny));
-            raw.emplace_back(px, py);
-        }
-    }
-
-    std::sort(raw.begin(), raw.end());
-    raw.erase(std::unique(raw.begin(), raw.end()), raw.end());
-
-    if (raw.size() > kMaxStrokePixels) {
-        throw std::length_error("Stroke coverage exceeds the pixel limit.");
-    }
-
-    std::vector<Point> coverage;
-    coverage.reserve(raw.size());
-    for (const auto& p : raw) {
-        coverage.push_back(Point{p.first, p.second});
-    }
-    return coverage;
-}
-
-} // namespace
 
 std::vector<Point> rasterizeStroke(const std::vector<Point>& centerline,
-                                   const StrokeStyle& style,
-                                   bool closed) {
+                                   const StrokeStyle& style, bool closed) {
     if (style.width < 1 || style.width > kMaxStrokeWidth) {
-        throw std::invalid_argument("Line width must be within 1..kMaxStrokeWidth.");
+        throw std::invalid_argument("线宽超出支持范围。");
     }
-    if (centerline.empty()) {
-        return {};
+    if (centerline.size() > kMaxStrokePixels / static_cast<std::size_t>(style.width)) {
+        throw std::length_error("线宽覆盖像素超过上限。");
     }
-
+    if (centerline.empty()) return {};
     const bool solid = style.lineStyle == LineStyle::Solid;
-    if (solid && style.width == 1) {
-        // 宽度1实线直通：与第1题直线结果逐点一致。
-        return centerline;
-    }
+    if (solid && style.width == 1) return centerline;
 
-    const std::vector<Point> shown =
-        solid ? centerline : applyDashPattern(centerline);
+    std::vector<Point> raw;
+    raw.reserve(centerline.size() * style.width);
+    auto emit = [&](std::int64_t x, std::int64_t y) {
+        if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max()
+            || y < std::numeric_limits<int>::min() || y > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("扩宽像素超出整数坐标范围。");
+        }
+        if (raw.size() == kMaxStrokePixels) {
+            throw std::length_error("线宽覆盖像素超过上限。");
+        }
+        raw.push_back({static_cast<int>(x), static_cast<int>(y)});
+    };
+    // 半像素平局统一取较大的整数，偶数宽度不会在中心留下空洞。
+    auto roundedOffset = [](double value) { return static_cast<int>(std::floor(value + 0.5)); };
+    const double half = (style.width - 1) / 2.0;
+    double distance = 0.0;
+    for (std::size_t i = 0; i < centerline.size(); ++i) {
+        const Point current = centerline[i];
+        if (i > 0) {
+            distance += std::hypot(double(current.x) - centerline[i - 1].x,
+                                   double(current.y) - centerline[i - 1].y);
+        }
+        if (!solid && std::fmod(distance, kDefaultDashOn + kDefaultDashOff) >= kDefaultDashOn) {
+            continue;
+        }
+        if (style.width == 1) { emit(current.x, current.y); continue; }
 
-    if (style.width == 1) {
-        return shown;
+        // 从完整中心线估计方向；虚线空段不会使法向跨越缺口。
+        const Point prev = centerline[i > 0 ? i - 1 : (closed ? centerline.size() - 1 : 0)];
+        const Point next = centerline[i + 1 < centerline.size() ? i + 1 : (closed ? 0 : i)];
+        double tx = double(next.x) - prev.x;
+        double ty = double(next.y) - prev.y;
+        if (tx == 0.0 && ty == 0.0) {
+            tx = double(next.x) - current.x;
+            ty = double(next.y) - current.y;
+        }
+        const double length = std::hypot(tx, ty);
+        if (length == 0.0) {
+            // 同点线段没有方向，约定绘制 width × width 方点。
+            const int low = roundedOffset(-half);
+            for (int y = low; y < low + style.width; ++y)
+                for (int x = low; x < low + style.width; ++x)
+                    emit(std::int64_t(current.x) + x, std::int64_t(current.y) + y);
+            continue;
+        }
+        const double nx = -ty / length, ny = tx / length;
+        const Point a{roundedOffset(-half * nx), roundedOffset(-half * ny)};
+        const Point b{roundedOffset(half * nx), roundedOffset(half * ny)};
+        // 连续填满横截面；斜向跨格时补一格，避免棋盘状内部空洞。
+        const auto section = rasterizeLine(a, b);
+        for (std::size_t j = 0; j < section.size(); ++j) {
+            const Point p = section[j];
+            emit(std::int64_t(current.x) + p.x, std::int64_t(current.y) + p.y);
+            if (j > 0 && p.x != section[j - 1].x && p.y != section[j - 1].y) {
+                emit(std::int64_t(current.x) + std::max(p.x, section[j - 1].x),
+                     std::int64_t(current.y) + (p.x > section[j - 1].x ? section[j - 1].y : p.y));
+            }
+        }
     }
-    return expandWidth(shown, style.width, closed);
+    if (style.width == 1) return raw; // 虚线保留原始路径顺序。
+    std::sort(raw.begin(), raw.end(), [](Point a, Point b) {
+        return a.x != b.x ? a.x < b.x : a.y < b.y;
+    });
+    raw.erase(std::unique(raw.begin(), raw.end(), [](Point a, Point b) {
+        return a.x == b.x && a.y == b.y;
+    }), raw.end());
+    return raw;
 }
 
 } // namespace graphics

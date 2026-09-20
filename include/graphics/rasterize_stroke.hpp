@@ -16,17 +16,18 @@ inline constexpr std::size_t kMaxStrokePixels = 4'000'000; // 覆盖像素上限
 // 把有序中心线像素按样式扩展为最终覆盖像素。
 //
 // 输入：沿路径有序的中心线像素（直线或圆弧均可）、样式、是否闭合路径。
-// 输出：需要去重的覆盖像素集合，不再保留中心线路径顺序。
+// 输出：宽度大于1时为去重覆盖像素集合；宽度1时保留路径顺序。
 //
 // 规则：
 // - width == 1 且实线时原样返回输入序列（与第1题行为完全一致）。
 // - 虚线沿路径累计像素中心距离取“实6空4”节奏，从路径起点开始；
-//   closed 时按总周期取模，使整圆等闭合路径的接缝处节奏连续。
+//   整圆接缝处允许截断周期；closed 用于首尾邻居的法向估计。
 // - 线宽沿每个中心像素的法向两侧对称扩展，斜线厚度与横竖线一致；
-//   端部为平头（butt）。宽度 w 的偏移量为 -(w-1)/2 … +(w-1)/2。
+//   端部不沿切向延长。横截面填满；偶数宽度的半像素平局取较大坐标。
+//   同点路径绘制 width × width 方点。离散线宽存在约1像素误差。
 // - style.color 不影响覆盖位置，由调用方交给 Canvas::setPixel。
 //
-// 异常：宽度越界抛 std::invalid_argument；
+// 异常：宽度或覆盖坐标越界抛 std::invalid_argument；
 // 预计覆盖像素超过 kMaxStrokePixels 时在分配前抛 std::length_error。
 std::vector<Point> rasterizeStroke(const std::vector<Point>& centerline,
                                    const StrokeStyle& style,

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <limits>
 
 namespace graphics {
 namespace {
@@ -28,6 +29,9 @@ double angleOf(double cx, double cy, double x, double y) {
 std::vector<Point> rasterizeArcFloatCenter(double cx, double cy, double radius,
                                            double startAngle, double sweep) {
     const double arcLength = std::fabs(sweep) * radius;
+    if (!std::isfinite(arcLength) || std::ceil(arcLength / 0.5) >= kMaxEndpointArcPixels) {
+        throw std::length_error("圆弧超过像素生成上限。");
+    }
     const std::size_t steps = std::max<std::size_t>(
         1, static_cast<std::size_t>(std::ceil(arcLength / 0.5)));
     if (steps + 1 > kMaxEndpointArcPixels) {
@@ -39,8 +43,15 @@ std::vector<Point> rasterizeArcFloatCenter(double cx, double cy, double radius,
     for (std::size_t i = 0; i <= steps; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(steps);
         const double angle = startAngle + sweep * t;
-        const int x = static_cast<int>(std::lround(cx + radius * std::cos(angle)));
-        const int y = static_cast<int>(std::lround(cy - radius * std::sin(angle)));
+        const double px = std::round(cx + radius * std::cos(angle));
+        const double py = std::round(cy - radius * std::sin(angle));
+        if (!std::isfinite(px) || !std::isfinite(py)
+            || px < std::numeric_limits<int>::min() || px > std::numeric_limits<int>::max()
+            || py < std::numeric_limits<int>::min() || py > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("圆弧像素超出整数坐标范围。");
+        }
+        const int x = static_cast<int>(px);
+        const int y = static_cast<int>(py);
         if (pixels.empty() || pixels.back().x != x || pixels.back().y != y) {
             pixels.push_back(Point{x, y});
         }
@@ -53,10 +64,10 @@ std::vector<Point> rasterizeArcFloatCenter(double cx, double cy, double radius,
 std::vector<Point> rasterizeArc(const ArcByEndpoints& arc) {
     if (!(arc.radius > 0.0) || !std::isfinite(arc.radius)
         || arc.radius > kMaxEndpointArcRadius) {
-        throw std::invalid_argument("Arc radius must be within 1..kMaxEndpointArcRadius.");
+        throw std::invalid_argument("半径必须为正数且不超过 100000。");
     }
     if (arc.side != 1 && arc.side != -1) {
-        throw std::invalid_argument("Arc side must be +1 or -1.");
+        throw std::invalid_argument("圆心侧只能为 +1 或 -1。");
     }
 
     const double dx = double(arc.end.x) - arc.start.x;
@@ -64,12 +75,10 @@ std::vector<Point> rasterizeArc(const ArcByEndpoints& arc) {
     const double chord = std::hypot(dx, dy);
 
     if (chord < 1.0) {
-        // 两端点在像素级重合：约定绘制整圆，圆心即该点。
-        return rasterizeArcFloatCenter(double(arc.start.x), double(arc.start.y),
-                                       arc.radius, 0.0, kTwoPi);
+        throw std::invalid_argument("两端点重合，无法唯一确定圆心。");
     }
     if (chord > 2.0 * arc.radius + kEps) {
-        throw std::invalid_argument("Chord is longer than the diameter: no such arc.");
+        throw std::invalid_argument("弦长大于直径，无法构成圆弧。");
     }
 
     // 圆心位于弦的垂直平分线上：C = M ± h·n，
@@ -100,26 +109,25 @@ std::vector<Point> rasterizeArc(const ArcThroughThreePoints& arc) {
     const double d12 = std::hypot(x2 - x1, y2 - y1);
     const double d13 = std::hypot(x3 - x1, y3 - y1);
     if (d12 < kEps || d13 < kEps) {
-        throw std::invalid_argument("Arc points must be distinct.");
+        throw std::invalid_argument("圆弧上的三个点必须互不重合。");
     }
 
     // 圆心 = 弦 1-2 与弦 1-3 的垂直平分线交点：
-    //   (P2-P1)·C = (|P2|^2 - |P1|^2) / 2
-    //   (P3-P1)·C = (|P3|^2 - |P1|^2) / 2
+    // 先将 P1 平移到原点再求解，避免大坐标平方相减损失精度。
     const double a11 = x2 - x1, a12 = y2 - y1;
     const double a21 = x3 - x1, a22 = y3 - y1;
     const double det = a11 * a22 - a12 * a21;
     if (std::fabs(det) < kEps) {
-        throw std::invalid_argument("Three arc points are collinear.");
+        throw std::invalid_argument("三点共线，无法构成圆弧。");
     }
-    const double b1 = (x2 * x2 + y2 * y2 - x1 * x1 - y1 * y1) / 2.0;
-    const double b2 = (x3 * x3 + y3 * y3 - x1 * x1 - y1 * y1) / 2.0;
-    const double cx = (b1 * a22 - a12 * b2) / det;
-    const double cy = (a11 * b2 - b1 * a21) / det;
+    const double b1 = (a11 * a11 + a12 * a12) / 2.0;
+    const double b2 = (a21 * a21 + a22 * a22) / 2.0;
+    const double cx = x1 + (b1 * a22 - a12 * b2) / det;
+    const double cy = y1 + (a11 * b2 - b1 * a21) / det;
 
     const double radius = std::hypot(x1 - cx, y1 - cy);
     if (!(radius > 0.0) || radius > kMaxEndpointArcRadius) {
-        throw std::invalid_argument("Arc radius out of supported range.");
+        throw std::invalid_argument("求得的圆弧半径超出支持范围。");
     }
 
     // 从 start 到 end 有两条弧，选择经过 through 的那条。

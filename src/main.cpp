@@ -46,13 +46,14 @@ bool parseArc(const std::string& input, graphics::ArcSegment& arc) {
     double startDeg = 0.0, endDeg = 0.0;
     if (!(stream >> center.x >> center.y >> radius >> startDeg >> endDeg)) return false;
     stream >> std::ws;
-    if (!stream.eof() || radius <= 0) return false;
+    if (!stream.eof() || radius <= 0
+        || !std::isfinite(startDeg) || !std::isfinite(endDeg)) return false;
 
     graphics::ArcSegment candidate;
     candidate.center        = center;
     candidate.radius        = radius;
-    candidate.startAngleRad = startDeg * kPi / 180.0;
-    candidate.endAngleRad   = endDeg   * kPi / 180.0;
+    candidate.startAngleRad = std::fmod(startDeg, 360.0) * (kPi / 180.0);
+    candidate.endAngleRad   = std::fmod(endDeg, 360.0) * (kPi / 180.0);
     arc = candidate;
     return true;
 }
@@ -112,7 +113,7 @@ bool parseColor(const std::string& input, graphics::Color& color) {
 bool isFullCircle(double startRad, double endRad) {
     const double s = std::fmod(startRad, 2.0 * kPi);
     const double e = std::fmod(endRad, 2.0 * kPi);
-    return std::fabs(s - e) < 1e-9;
+    return std::fabs(std::remainder(s - e, 2.0 * kPi)) < 1e-9;
 }
 
 } // namespace
@@ -157,6 +158,9 @@ int main() {
         } catch (const std::length_error&) {
             std::cout << what << "的覆盖像素超过上限；本条图形未保存。\n";
             return std::nullopt;
+        } catch (const std::invalid_argument&) {
+            std::cout << what << "扩宽后超出整数坐标范围；本条图形未保存。\n";
+            return std::nullopt;
         }
         for (const auto pixel : coverage) canvas.setPixel(pixel, stroke.color);
         return coverage.size();
@@ -185,6 +189,9 @@ int main() {
                                                 arc.startAngleRad, arc.endAngleRad);
         } catch (const std::length_error&) {
             std::cout << "圆弧半径过大；本条圆弧未保存。\n";
+            return false;
+        } catch (const std::invalid_argument&) {
+            std::cout << "圆弧参数无效或超出整数坐标范围；本条圆弧未保存。\n";
             return false;
         }
         const bool closed = isFullCircle(arc.startAngleRad, arc.endAngleRad);
@@ -263,7 +270,7 @@ int main() {
         // ---- 样式命令（任意模式可用）----
         if (input.rfind("w ", 0) == 0) {
             int width = 0;
-            if (!parseWidth(input, width) || width < 1
+            if (!parseWidth(input.substr(2), width) || width < 1
                 || width > graphics::kMaxStrokeWidth) {
                 std::cout << "输入无效：线宽需为 1.." << graphics::kMaxStrokeWidth
                           << " 的整数。\n";
@@ -288,7 +295,7 @@ int main() {
         }
         if (input.rfind("rgb ", 0) == 0) {
             graphics::Color color;
-            if (!parseColor(input, color)) {
+            if (!parseColor(input.substr(4), color)) {
                 std::cout << "输入无效：颜色需为三个 0..255 的整数。\n";
             } else {
                 currentStyle.color = color;
@@ -301,21 +308,25 @@ int main() {
         // ---- 挑战问题：端点指定的圆弧段 ----
         if (input.rfind("a2 ", 0) == 0) {
             graphics::ArcByEndpoints arc;
-            if (!parseArcByEndpoints(input, arc)) {
+            if (!parseArcByEndpoints(input.substr(3), arc)) {
                 std::cout << "输入无效：a2 需要 x1 y1 x2 y2 半径 side(±1)。\n";
             } else {
                 arc.stroke = currentStyle;
-                submitArcByEndpoints(arc);
+                if (submitArcByEndpoints(arc)) {
+                    lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+                }
             }
             return true;
         }
         if (input.rfind("a3 ", 0) == 0) {
             graphics::ArcThroughThreePoints arc;
-            if (!parseArcThroughThree(input, arc)) {
+            if (!parseArcThroughThree(input.substr(3), arc)) {
                 std::cout << "输入无效：a3 需要 x1 y1 x2 y2 x3 y3。\n";
             } else {
                 arc.stroke = currentStyle;
-                submitArcThroughThree(arc);
+                if (submitArcThroughThree(arc)) {
+                    lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+                }
             }
             return true;
         }
@@ -373,6 +384,8 @@ int main() {
                     std::cout << "已选择圆心，请选择圆弧起点。\n";
                 } else if (arcTool.state() == interaction::ArcTool::State::HaveStart) {
                     std::cout << "已选择圆弧起点，请选择圆弧终点。\n";
+                } else {
+                    std::cout << "选点无效：圆弧起点和终点方向不能与圆心重合，请重新选点。\n";
                 }
             } else {
                 const auto arc = arc3Tool.click(point);

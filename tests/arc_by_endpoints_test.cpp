@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -224,6 +225,37 @@ void testPixelLimit() {
     expect(threw, "radius above the limit should be rejected");
 }
 
+void testEndpointRegressions() {
+    graphics::ArcByEndpoints duplicate;
+    duplicate.start = duplicate.end = {10, 10};
+    duplicate.radius = 10;
+    bool threw = false;
+    try { (void)graphics::rasterizeArc(duplicate); }
+    catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "coincident endpoints cannot determine a circle center");
+
+    graphics::ArcThroughThreePoints arc;
+    arc.start = {10, 0}; arc.end = {-10, 0}; arc.through = {0, -10};
+    const auto small = graphics::rasterizeArc(arc);
+    constexpr int shift = 2'000'000'000;
+    arc.start = {shift + 10, shift}; arc.end = {shift - 10, shift};
+    arc.through = {shift, shift - 10};
+    const auto big = graphics::rasterizeArc(arc);
+    expect(big.size() == small.size(), "three-point arc must be translation invariant");
+    for (std::size_t i = 0; i < big.size() && i < small.size(); ++i)
+        expect(big[i].x - shift == small[i].x && big[i].y - shift == small[i].y,
+               "large coordinate arc must preserve shape and endpoints");
+
+    graphics::ArcByEndpoints overflow;
+    const int hi = std::numeric_limits<int>::max();
+    overflow.start = {hi, -10}; overflow.end = {hi, 10};
+    overflow.radius = 10; overflow.side = 1;
+    threw = false;
+    try { (void)graphics::rasterizeArc(overflow); }
+    catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "endpoint arc beyond int coordinates must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -235,6 +267,7 @@ int main() {
     testThreePointsCoincidentEndpoints();
     testThreePointsInvalid();
     testPixelLimit();
+    testEndpointRegressions();
 
     if (g_failures == 0) {
         std::cout << "All arc_by_endpoints tests passed.\n";

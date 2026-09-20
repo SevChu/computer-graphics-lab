@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
 
 namespace graphics {
 namespace {
@@ -26,6 +29,10 @@ std::vector<Point> rasterizeArc(Point center, int radius,
         throw std::length_error("Arc radius exceeds the pixel generation limit.");
     }
 
+    if (!std::isfinite(startAngleRad) || !std::isfinite(endAngleRad)) {
+        throw std::invalid_argument("圆弧角度必须是有限数值。");
+    }
+
     if (radius == 0) {
         pixels.push_back(center);
         return pixels;
@@ -33,12 +40,12 @@ std::vector<Point> rasterizeArc(Point center, int radius,
 
     const double s = normalize(startAngleRad);
     double e       = normalize(endAngleRad);
-    const bool fullCircle = std::fabs(s - e) < kEps;
+    const bool fullCircle = std::fabs(std::remainder(s - e, kTwoPi)) < kEps;
     if (!fullCircle) {
         while (e <= s) e += kTwoPi;
     }
 
-    auto angleOf = [&](int x, int y) {
+    auto angleOf = [&](std::int64_t x, std::int64_t y) {
         return std::atan2(-double(y - center.y), double(x - center.x));
     };
     auto inRange = [&](double angle) {
@@ -47,13 +54,18 @@ std::vector<Point> rasterizeArc(Point center, int radius,
         while (a < s) a += kTwoPi;
         return a <= e + kEps;
     };
-    auto emit = [&](int x, int y) {
-        if (inRange(angleOf(x, y))) pixels.push_back(Point{x, y});
+    auto emit = [&](std::int64_t x, std::int64_t y) {
+        if (!inRange(angleOf(x, y))) return;
+        if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max()
+            || y < std::numeric_limits<int>::min() || y > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("圆弧像素超出整数坐标范围。");
+        }
+        pixels.push_back(Point{static_cast<int>(x), static_cast<int>(y)});
     };
 
     // 中点圆算法（八对称），再按角度过滤。
-    int x = radius;
-    int y = 0;
+    std::int64_t x = radius;
+    std::int64_t y = 0;
     int err = 1 - radius;
     while (x >= y) {
         emit(center.x + x, center.y + y);
@@ -85,20 +97,11 @@ std::vector<Point> rasterizeArc(Point center, int radius,
                  pixels.end());
 
     // 沿圆弧方向排序，从起始角度开始。
-    if (!fullCircle) {
-        std::sort(pixels.begin(), pixels.end(),
-                  [&](const Point& a, const Point& b) {
-                      double da = normalize(angleOf(a.x, a.y) - s);
-                      double db = normalize(angleOf(b.x, b.y) - s);
-                      return da < db;
-                  });
-    } else {
-        std::sort(pixels.begin(), pixels.end(),
-                  [&](const Point& a, const Point& b) {
-                      return normalize(angleOf(a.x, a.y))
-                           < normalize(angleOf(b.x, b.y));
-                  });
-    }
+    std::sort(pixels.begin(), pixels.end(),
+              [&](const Point& a, const Point& b) {
+                  return normalize(angleOf(a.x, a.y) - s)
+                       < normalize(angleOf(b.x, b.y) - s);
+              });
 
     return pixels;
 }

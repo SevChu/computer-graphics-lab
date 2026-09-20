@@ -39,9 +39,11 @@ Write-Host "Built: $taskBuildDir\$OutputName"
 if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
+        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp')
         'rasterize_line_test'    = @('src\rasterize_line.cpp')
         'canvas_test'            = @('src\canvas.cpp', 'src\rasterize_line.cpp')
         'line_tool_test'         = @()
+        'arc_tool_test'          = @('src\arc_tool.cpp')
         'arc3_tool_test'         = @()
         'rasterize_arc_test'     = @('src\rasterize_arc.cpp')
         'rasterize_stroke_test'  = @('src\rasterize_stroke.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp')

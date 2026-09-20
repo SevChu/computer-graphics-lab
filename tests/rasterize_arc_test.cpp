@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <set>
 #include <string>
 #include <utility>
@@ -151,6 +153,29 @@ void testTraversalFromStartAngle() {
     }
 }
 
+void testArcBoundaryRegressions() {
+    const auto circle = graphics::rasterizeArc({0, 0}, 10, kPi / 2, kPi / 2);
+    expect(!circle.empty() && circle.front().x == 0 && circle.front().y == -10,
+           "full circle traversal must start at requested angle");
+    const auto wrapped = graphics::rasterizeArc({0, 0}, 10, -kPi / 2, 3 * kPi / 2);
+    expect(toSet(circle) == toSet(wrapped), "equivalent wrapped angles must produce full circle");
+    const int hi = std::numeric_limits<int>::max();
+    const auto translated = graphics::rasterizeArc({hi - 10, hi - 10}, 10, 0, 0);
+    expect(translated.size() == circle.size(), "valid arc near int limit must work");
+    bool threw = false;
+    try { (void)graphics::rasterizeArc({hi, 0}, 10, 0, 0); }
+    catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "arc coordinate overflow must be rejected");
+    threw = false;
+    try { (void)graphics::rasterizeArc({0, 0}, 10, std::numeric_limits<double>::infinity(), 0); }
+    catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "nonfinite arc angles must be rejected");
+    threw = false;
+    try { (void)graphics::rasterizeArc({0, 0}, graphics::kMaxArcRadius + 1, 0, 0); }
+    catch (const std::length_error&) { threw = true; }
+    expect(threw, "oversized midpoint radius must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -163,6 +188,7 @@ int main() {
     testNoDuplicatePixels();
     testArcSegmentOverload();
     testTraversalFromStartAngle();
+    testArcBoundaryRegressions();
 
     if (g_failures == 0) {
         std::cout << "All rasterize_arc tests passed.\n";

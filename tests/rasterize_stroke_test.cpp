@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -216,6 +217,39 @@ void testValidationAndLimits() {
     expect(threw, "wide expansion should reject oversized coverage");
 }
 
+void testContinuousEvenWidthsAndPoints() {
+    for (int width : {2, 4, 5}) {
+        graphics::StrokeStyle style{};
+        style.width = width;
+        const auto horizontal = graphics::rasterizeStroke(
+            graphics::rasterizeLine({0, 10}, {20, 10}), style);
+        const auto points = toSet(horizontal);
+        const int low = 10 + static_cast<int>(std::floor(-(width - 1) / 2.0 + 0.5));
+        for (int y = low; y < low + width; ++y)
+            expect(points.count({10, y}) == 1, "even width must fill consecutive rows");
+        expect(points.size() == std::size_t(21 * width), "axis width must be exact");
+        const auto point = graphics::rasterizeStroke({{10, 10}}, style);
+        expect(point.size() == std::size_t(width * width), "degenerate line must remain visible");
+    }
+    graphics::StrokeStyle style{};
+    style.width = 5;
+    for (int sign : {-1, 1}) {
+        const auto path = graphics::rasterizeLine({0, 0}, {50, sign * 50});
+        const auto pixels = toSet(graphics::rasterizeStroke(path, style));
+        for (int offset = -2; offset <= 2; ++offset)
+            expect(pixels.count({25, sign * 25 + offset}) == 1,
+                   "diagonal band must not have alternating empty rows");
+        auto reversed = path;
+        std::reverse(reversed.begin(), reversed.end());
+        expect(pixels == toSet(graphics::rasterizeStroke(reversed, style)),
+               "reversed solid stroke must cover the same pixels");
+    }
+    bool threw = false;
+    try { (void)graphics::rasterizeStroke({{std::numeric_limits<int>::max(), 0}}, style); }
+    catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "stroke must reject overflowing coordinates");
+}
+
 } // namespace
 
 int main() {
@@ -227,6 +261,7 @@ int main() {
     testClosedCircleWidth();
     testDashedWideCombination();
     testValidationAndLimits();
+    testContinuousEvenWidthsAndPoints();
 
     if (g_failures == 0) {
         std::cout << "All rasterize_stroke tests passed.\n";
