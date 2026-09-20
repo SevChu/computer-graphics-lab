@@ -70,3 +70,18 @@ assert "已保存第 3 个多边形" not in polygons, polygons
 assert "0 个多边形" in run("poly 10 10 20 10 20 20\nc\nq\n")
 assert "1 个多边形" in run("poly 10 10 20 10 20 20")
 print("Polygon command integration passed: convex/concave outlines, rejection, clear and EOF.")
+
+
+filled = run("\n".join([
+    "fillrgb 240 180 60", "rgb 20 40 60", "fill on",
+    "poly 10 10 30 10 30 20 10 20",
+    "fill off", "poly 40 10 60 10 60 20 40 20",
+    "fill invalid", "fillrgb 256 0 0", "fillrgb 1 2", "fillrgb 1 2 3 extra",
+    "fill on", "poly 10 10 30 10 30 20 10 20", "q", "",
+]))
+for expected in ["填充颜色已设置为 (240, 180, 60)", "已开启多边形填充",
+                 "已关闭多边形填充", "扫描线填充 200 个像素，10 个水平区间",
+                 "仅绘制轮廓", "输入无效", "0 条圆弧、3 个多边形"]:
+    assert expected in filled, filled
+assert filled.count("扫描线填充 200 个像素，10 个水平区间") == 2, filled
+print("Scanline fill command integration passed: color, fill toggles, rectangle area and bad input recovery.")

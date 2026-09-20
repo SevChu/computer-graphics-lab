@@ -9,11 +9,17 @@ namespace graphics {
 inline constexpr std::size_t kMaxPolygonVertices = 128;
 inline constexpr std::size_t kMaxPolygonOutlinePixels = 100'000;
 
+struct FillStyle {
+    bool enabled = true;
+    Color color{180, 210, 250};
+};
+
 // Ordered vertices, with an implicit last -> first edge. Do not repeat the
 // first vertex at the end. A polygon is one object, not separate saved lines.
 struct Polygon {
     std::vector<Point> vertices;
     StrokeStyle stroke{};
+    FillStyle fill{};
 };
 
 // Accepts both convex and concave simple polygons. Nonadjacent edges may not

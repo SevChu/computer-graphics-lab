@@ -23,6 +23,7 @@ $taskAppSources = @(
     'src\arc_tool.cpp',
     'src\canvas.cpp',
     'src\polygon.cpp',
+    'src\scan_convert_polygon.cpp',
     'src\win32_window.cpp'
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
@@ -40,7 +41,8 @@ Write-Host "Built: $taskBuildDir\$OutputName"
 if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
-        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp')
+        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp')
+        'scan_convert_polygon_test' = @('src\scan_convert_polygon.cpp', 'src\polygon.cpp', 'src\rasterize_line.cpp')
         'polygon_test'          = @('src\polygon.cpp', 'src\rasterize_line.cpp')
         'rasterize_line_test'    = @('src\rasterize_line.cpp')
         'canvas_test'            = @('src\canvas.cpp', 'src\rasterize_line.cpp')
