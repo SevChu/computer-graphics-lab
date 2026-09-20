@@ -18,12 +18,9 @@ namespace {
 constexpr UINT kInputReady = WM_APP + 1;
 constexpr wchar_t kWindowClass[] = L"GraphicsLabPixelCanvas";
 
-// 新增：顶部工具栏与按钮布局
-constexpr int kToolbarHeight = 44;
-constexpr int kButtonLeft    = 8;
-constexpr int kButtonTop     = 7;
-constexpr int kButtonRight   = 300;
-constexpr int kButtonBottom  = 39;
+constexpr int kToolListId = 100;
+constexpr int kPanelPadding = 12;
+constexpr int kToolListTop = 52;
 
 struct Lock {
     explicit Lock(SRWLOCK& value) : value_(value) { AcquireSRWLockExclusive(&value_); }
@@ -35,9 +32,13 @@ struct WindowState {
     WindowState(graphics::Canvas& target, WindowCallbacks handlers)
         : canvas(target), callbacks(std::move(handlers)) {}
 
+    ~WindowState() { if (font) DeleteObject(font); }
+
     graphics::Canvas& canvas;
     WindowCallbacks callbacks;
     HWND window = nullptr;
+    HWND toolList = nullptr;
+    HFONT font = nullptr;
     std::atomic<bool> stopping{false};
     SRWLOCK inputLock = SRWLOCK_INIT;
     std::deque<std::string> input;
@@ -102,6 +103,14 @@ void refreshWindow(WindowState& state) {
         const auto title = state.callbacks.title();
         SetWindowTextW(state.window, title.c_str());
     }
+    if (state.toolList && state.callbacks.selectedTool) {
+        const int selected = state.callbacks.selectedTool();
+        int index = -1;
+        for (std::size_t i = 0; i < state.callbacks.tools.size(); ++i) {
+            if (state.callbacks.tools[i].id == selected) index = static_cast<int>(i);
+        }
+        SendMessageW(state.toolList, LB_SETCURSEL, index, 0);
+    }
     InvalidateRect(state.window, nullptr, FALSE);
 }
 
@@ -143,21 +152,10 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         try {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
-            if (y < kToolbarHeight) {
-                // 点击工具栏区域
-                if (x >= kButtonLeft && x < kButtonRight
-                    && y >= kButtonTop && y < kButtonBottom
-                    && state->callbacks.onButtonClick) {
-                    state->callbacks.onButtonClick();
-                }
-            } else {
-                // 点击画布区域，y 需要减去工具栏高度
-                const graphics::Point point{x, y - kToolbarHeight};
-                if (point.x >= 0 && point.x < state->canvas.width()
-                    && point.y >= 0 && point.y < state->canvas.height()
-                    && state->callbacks.onCanvasClick) {
-                    state->callbacks.onCanvasClick(point);
-                }
+            const auto point = canvasPointFromClient({x, y}, state->canvas.width(), state->canvas.height());
+            if (point && state->callbacks.onCanvasClick) {
+                SetFocus(window);
+                state->callbacks.onCanvasClick(*point);
             }
             refreshWindow(*state);
         } catch (...) {
@@ -165,6 +163,29 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             DestroyWindow(window);
         }
         return 0;
+    case WM_COMMAND:
+        if (LOWORD(wParam) == kToolListId && HIWORD(wParam) == LBN_SELCHANGE) {
+            try {
+                const auto index = SendMessageW(state->toolList, LB_GETCURSEL, 0, 0);
+                if (index != LB_ERR && static_cast<std::size_t>(index) < state->callbacks.tools.size()
+                    && state->callbacks.onToolSelected) {
+                    state->callbacks.onToolSelected(state->callbacks.tools[index].id);
+                }
+                refreshWindow(*state);
+            } catch (...) {
+                state->windowError = std::current_exception();
+                DestroyWindow(window);
+            }
+            return 0;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    case WM_CTLCOLORLISTBOX: {
+        const HDC dc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(dc, RGB(40, 45, 55));
+        SetBkColor(dc, RGB(242, 244, 247));
+        SetDCBrushColor(dc, RGB(242, 244, 247));
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
     case WM_RBUTTONDOWN:
     case WM_KEYDOWN:
         if (message == WM_KEYDOWN && wParam != VK_ESCAPE) {
@@ -190,30 +211,32 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         PAINTSTRUCT paint{};
         const HDC dc = BeginPaint(window, &paint);
 
-        // 1. 绘制工具栏背景
-        RECT toolbarRect{0, 0, state->canvas.width(), kToolbarHeight};
-        HBRUSH toolbarBrush = CreateSolidBrush(RGB(240, 240, 240));
-        FillRect(dc, &toolbarRect, toolbarBrush);
-        DeleteObject(toolbarBrush);
-
-        // 2. 绘制按钮本体
-        RECT buttonRect{kButtonLeft, kButtonTop, kButtonRight, kButtonBottom};
-        HBRUSH buttonBrush = CreateSolidBrush(RGB(255, 255, 255));
-        FillRect(dc, &buttonRect, buttonBrush);
-        DeleteObject(buttonBrush);
-        FrameRect(dc, &buttonRect,
-                  static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-
-        // 3. 绘制按钮文字
-        if (state->callbacks.buttonLabel) {
-            const std::wstring label = state->callbacks.buttonLabel();
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(0, 0, 0));
-            DrawTextW(dc, label.c_str(), -1, &buttonRect,
-                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT panel{0, 0, kSidebarWidth, state->canvas.height()};
+        SetDCBrushColor(dc, RGB(242, 244, 247));
+        FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        RECT divider{kSidebarWidth - 1, 0, kSidebarWidth, state->canvas.height()};
+        SetDCBrushColor(dc, RGB(215, 220, 228));
+        FillRect(dc, &divider, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const auto oldFont = SelectObject(dc, state->font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(40, 45, 55));
+        RECT heading{16, 16, kSidebarWidth - 12, 42};
+        DrawTextW(dc, L"绘图工具", -1, &heading, DT_LEFT | DT_SINGLELINE);
+        std::wstring instruction;
+        if (state->callbacks.selectedTool) {
+            const int selected = state->callbacks.selectedTool();
+            for (const auto& tool : state->callbacks.tools) {
+                if (tool.id == selected) instruction = tool.label + L"\n\n" + tool.instruction;
+            }
         }
+        RECT help{16, state->canvas.height() - 174, kSidebarWidth - 16, state->canvas.height() - 62};
+        DrawTextW(dc, instruction.c_str(), -1, &help, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        SetTextColor(dc, RGB(95, 103, 115));
+        RECT hint{16, state->canvas.height() - 52, kSidebarWidth - 12, state->canvas.height() - 8};
+        DrawTextW(dc, L"Esc / 画布右键取消\n控制台 m 循环切换", -1, &hint, DT_LEFT | DT_WORDBREAK);
+        SelectObject(dc, oldFont);
 
-        // 4. 将画布绘制在工具栏下方
+        // 画布位于侧栏右侧，画布内部仍为 800 × 600。
         BITMAPINFO bitmap{};
         bitmap.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
         bitmap.bmiHeader.biWidth       = state->canvas.width();
@@ -221,7 +244,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         bitmap.bmiHeader.biPlanes      = 1;
         bitmap.bmiHeader.biBitCount    = 32;
         bitmap.bmiHeader.biCompression = BI_RGB;
-        SetDIBitsToDevice(dc, 0, kToolbarHeight,
+        SetDIBitsToDevice(dc, kSidebarWidth, 0,
                           state->canvas.width(), state->canvas.height(),
                           0, 0, 0, state->canvas.height(),
                           state->canvas.pixels().data(),
@@ -258,10 +281,10 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     }
 
     WindowState state{canvas, std::move(callbacks)};
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
-    // 窗口客户区高度 = 画布高度 + 工具栏高度
-    RECT bounds{0, 0, canvas.width(), canvas.height() + kToolbarHeight};
+    // 侧栏只改变窗口宽度，不改变图形坐标。
+    RECT bounds{0, 0, canvas.width() + kSidebarWidth, canvas.height()};
     AdjustWindowRectEx(&bounds, style, FALSE, 0);
     state.window = CreateWindowExW(0, kWindowClass,
         L"计算机图形学实验一 — 画布（坐标请在控制台输入）", style,
@@ -273,6 +296,26 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     }
 
     try {
+        state.font = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+        if (!state.font) throw std::runtime_error("无法创建工具栏字体。");
+        // Native single-selection list: accessible, keyboard navigable and scrollable.
+        state.toolList = CreateWindowExW(0, L"LISTBOX", L"绘图工具",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+            kPanelPadding, kToolListTop, kSidebarWidth - 2 * kPanelPadding,
+            canvas.height() - kToolListTop - 194, state.window,
+            reinterpret_cast<HMENU>(kToolListId), instance, nullptr);
+        if (!state.toolList) throw std::runtime_error("无法创建工具选择面板。");
+        SendMessageW(state.toolList, WM_SETFONT, reinterpret_cast<WPARAM>(state.font), TRUE);
+        SendMessageW(state.toolList, LB_SETITEMHEIGHT, 0, 42);
+        for (const auto& tool : state.callbacks.tools) {
+            const std::wstring label = L"  " + tool.label;
+            const auto result = SendMessageW(state.toolList, LB_ADDSTRING, 0,
+                                            reinterpret_cast<LPARAM>(label.c_str()));
+            if (result == LB_ERR || result == LB_ERRSPACE)
+                throw std::runtime_error("无法添加绘图工具。");
+        }
         refreshWindow(state);
     } catch (...) {
         DestroyWindow(state.window);
@@ -291,6 +334,15 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     MSG message{};
     BOOL result;
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        // Escape must cancel selection even when the sidebar owns keyboard focus.
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
+            SendMessageW(state.window, WM_KEYDOWN, VK_ESCAPE, 0);
+            continue;
+        }
+        if (message.message == WM_KEYDOWN && message.wParam == VK_TAB) {
+            SetFocus(GetFocus() == state.toolList ? state.window : state.toolList);
+            continue;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
