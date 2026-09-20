@@ -45,4 +45,13 @@ std::size_t Canvas::fillSpan(ScanSpan span, Color color) {
     return static_cast<std::size_t>(end - begin);
 }
 
+Color Canvas::getPixel(Point point) const {
+    if (point.x < 0 || point.y < 0 || point.x >= width_ || point.y >= height_) {
+        throw std::out_of_range("像素坐标越界。");
+    }
+    const auto packed = pixels_[static_cast<std::size_t>(point.y) * width_ + point.x];
+    return Color{static_cast<std::uint8_t>((packed >> 16) & 0xFFu),
+                 static_cast<std::uint8_t>((packed >> 8) & 0xFFu),
+                 static_cast<std::uint8_t>(packed & 0xFFu)};
+}
 } // namespace graphics

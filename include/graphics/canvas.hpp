@@ -25,11 +25,13 @@ public:
     // Paint an exclusive-end horizontal run, clipped to the canvas.
     // Empty/reversed runs and off-canvas rows do nothing. Returns written count.
     std::size_t fillSpan(ScanSpan span, Color color);
-
+    //读取指定像素的颜色
+    Color getPixel(Point point) const;
 private:
     int width_;
     int height_;
     std::vector<std::uint32_t> pixels_;
 };
 
+    
 } // namespace graphics
