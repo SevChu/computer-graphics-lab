@@ -538,7 +538,7 @@ int main() {
 
         callbacks.title = [&] {
             if (mode == DrawMode::Polygon) {
-                return std::wstring(L"图形学实验二｜多边形轮廓｜已选 ")
+                return std::wstring(L"图形学实验二｜多边形模式｜已选 ")
                     + std::to_wstring(polygonTool.vertices().size())
                     + L" 点｜Enter闭合，Backspace撤回";
             }

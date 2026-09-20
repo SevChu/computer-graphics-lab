@@ -89,7 +89,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     clear(); cb.onInput("w 1"); cb.onInput("ls solid");
     const int polygonId = cb.tools[3].id;
     cb.onToolSelected(polygonId);
-    expect(titleHas(L"多边形轮廓") && titleHas(L"已选 0 点"), "polygon mode title");
+    expect(titleHas(L"多边形模式") && titleHas(L"已选 0 点"), "polygon mode title");
     cb.onCanvasClick({100,100}); cb.onCanvasClick({160,100});
     const auto blank = canvas.pixels();
     expect(pixel(130,100) == 0xFFFFFF, "draft must not change committed canvas");
