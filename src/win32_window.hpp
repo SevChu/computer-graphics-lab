@@ -40,6 +40,10 @@ struct WindowCallbacks {
     std::vector<ToolOption> tools;
     std::function<int()> selectedTool;
     std::function<void(int)> onToolSelected;
+    std::function<void()> onFinish;
+    std::function<void()> onUndoPoint;
+    // Optional presentation buffer, same dimensions as canvas. Application-owned.
+    std::function<const graphics::Canvas&()> displayCanvas;
 };
 
 // Displays a fixed-size canvas while console input remains available.

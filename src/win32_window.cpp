@@ -188,11 +188,16 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     }
     case WM_RBUTTONDOWN:
     case WM_KEYDOWN:
-        if (message == WM_KEYDOWN && wParam != VK_ESCAPE) {
+        if (message == WM_KEYDOWN && wParam != VK_ESCAPE
+            && wParam != VK_RETURN && wParam != VK_BACK) {
             return DefWindowProcW(window, message, wParam, lParam);
         }
         try {
-            if (state->callbacks.onCancel) state->callbacks.onCancel();
+            if (message == WM_KEYDOWN && wParam == VK_RETURN) {
+                if (state->callbacks.onFinish) state->callbacks.onFinish();
+            } else if (message == WM_KEYDOWN && wParam == VK_BACK) {
+                if (state->callbacks.onUndoPoint) state->callbacks.onUndoPoint();
+            } else if (state->callbacks.onCancel) state->callbacks.onCancel();
             refreshWindow(*state);
         } catch (...) {
             state->windowError = std::current_exception();
@@ -237,6 +242,8 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         SelectObject(dc, oldFont);
 
         // 画布位于侧栏右侧，画布内部仍为 800 × 600。
+        const auto& displayed = state->callbacks.displayCanvas
+            ? state->callbacks.displayCanvas() : state->canvas;
         BITMAPINFO bitmap{};
         bitmap.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
         bitmap.bmiHeader.biWidth       = state->canvas.width();
@@ -247,7 +254,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         SetDIBitsToDevice(dc, kSidebarWidth, 0,
                           state->canvas.width(), state->canvas.height(),
                           0, 0, 0, state->canvas.height(),
-                          state->canvas.pixels().data(),
+                          displayed.pixels().data(),
                           &bitmap, DIB_RGB_COLORS);
         EndPaint(window, &paint);
         return 0;
@@ -287,7 +294,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     RECT bounds{0, 0, canvas.width() + kSidebarWidth, canvas.height()};
     AdjustWindowRectEx(&bounds, style, FALSE, 0);
     state.window = CreateWindowExW(0, kWindowClass,
-        L"计算机图形学实验一 — 画布（坐标请在控制台输入）", style,
+        L"计算机图形学实验 — 画布", style,
         CW_USEDEFAULT, CW_USEDEFAULT, bounds.right - bounds.left, bounds.bottom - bounds.top,
         nullptr, nullptr, instance, &state);
     if (!state.window) {
@@ -334,9 +341,10 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     MSG message{};
     BOOL result;
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
-        // Escape must cancel selection even when the sidebar owns keyboard focus.
-        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-            SendMessageW(state.window, WM_KEYDOWN, VK_ESCAPE, 0);
+        // Drawing actions also work while the sidebar owns keyboard focus.
+        if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE
+            || message.wParam == VK_RETURN || message.wParam == VK_BACK)) {
+            SendMessageW(state.window, WM_KEYDOWN, message.wParam, 0);
             continue;
         }
         if (message.message == WM_KEYDOWN && message.wParam == VK_TAB) {
