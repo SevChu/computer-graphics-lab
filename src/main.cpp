@@ -142,7 +142,7 @@ int main() {
               << "  a2 x1 y1 x2 y2 r side  两点+半径画弧，side=±1 选圆心侧\n"
               << "  a3 x1 y1 x2 y2 x3 y3  三点画弧，弧从起点经第三点走向终点\n"
               << "样式命令：w n 设置线宽，ls solid|dash 设置线型，rgb r g b 设置颜色。\n"
-              << "点击顶部按钮或输入 m 切换模式（直线→圆弧→三点圆弧）。\n"
+              << "点击左侧工具直接选择模式；输入 m 仍可循环切换。\n"
               << "输入 c 清空，输入 q 退出。\n"
               << "鼠标：直线两次点击；圆弧三次点击（圆心→起点→终点）；\n"
               << "      三点圆弧三次点击（起点→终点→弧上一点）。\n";
@@ -242,10 +242,9 @@ int main() {
         return true;
     };
 
-    const auto switchMode = [&]() {
-        mode = (mode == DrawMode::Line) ? DrawMode::Arc
-             : (mode == DrawMode::Arc)  ? DrawMode::Arc3
-                                        : DrawMode::Line;
+    const auto selectMode = [&](DrawMode selected) {
+        if (selected == mode) return; // 重选当前工具不丢失已选起点。
+        mode = selected;
         lineTool.cancel();
         arcTool.cancel();
         arc3Tool.cancel();
@@ -257,7 +256,11 @@ int main() {
 
     const auto handleInput = [&](const std::string& input) {
         if (input == "q" || input == "Q") return false;
-        if (input == "m" || input == "M") { switchMode(); return true; }
+        if (input == "m" || input == "M") {
+            selectMode(mode == DrawMode::Line ? DrawMode::Arc
+                     : mode == DrawMode::Arc ? DrawMode::Arc3 : DrawMode::Line);
+            return true;
+        }
         if (input == "c" || input == "C") {
             lines.clear(); arcs.clear();
             arcsByEndpoints.clear(); arcsThroughThree.clear();
@@ -438,20 +441,15 @@ int main() {
             return std::wstring(L"图形学实验一");
         };
 
-        callbacks.buttonLabel = [&] {
-            switch (mode) {
-            case DrawMode::Line:
-                return std::wstring(L"模式：直线（点击切换到圆弧）");
-            case DrawMode::Arc:
-                return std::wstring(L"模式：圆弧（点击切换到三点圆弧）");
-            case DrawMode::Arc3:
-                return std::wstring(L"模式：三点圆弧（点击切换到直线）");
-            }
-            return std::wstring(L"图形学实验一");
+        callbacks.tools = {
+            {static_cast<int>(DrawMode::Line), L"直线", L"依次点击起点、终点。"},
+            {static_cast<int>(DrawMode::Arc), L"圆心角圆弧", L"依次点击圆心、起点、终点方向。"},
+            {static_cast<int>(DrawMode::Arc3), L"三点圆弧", L"依次点击起点、终点、弧上一点。"},
         };
-
-        callbacks.onButtonClick = [&] {
-            switchMode();
+        callbacks.selectedTool = [&] { return static_cast<int>(mode); };
+        callbacks.onToolSelected = [&](int id) {
+            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Arc3)) return;
+            selectMode(static_cast<DrawMode>(id));
             std::cout << "> " << std::flush;
         };
 

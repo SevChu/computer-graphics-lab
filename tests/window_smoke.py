@@ -34,7 +34,7 @@ with log_path.open("w", encoding="utf-8") as log:
         print(f"窗口检查已启动，进程 {process.pid}。", flush=True)
         print("检查红色宽线、蓝色虚线与整圆、绿色两点/三点弧，最小化恢复后画面应保留。", flush=True)
         if args.mouse:
-            print("再用鼠标画一条直线、一条圆心角圆弧、一条三点弧；用Esc和右键各取消一次选点。", flush=True)
+            print("用左侧面板直接切换，再用鼠标画一条直线、一条圆心角圆弧、一条三点弧；用Esc和右键各取消一次选点。", flush=True)
         print("完成后关闭画布；保持输入管道打开，用于验证取消阻塞读取。", flush=True)
         process.wait(timeout=900)
         assert process.returncode == 0, process.returncode
