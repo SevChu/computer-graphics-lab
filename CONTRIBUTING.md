@@ -7,7 +7,7 @@
 3. `Reference/计算机图形学实验.pdf`：实验原始要求。
 4. `Reference/《计算机图形学》课程项目考核说明.pdf`：最终二维动画项目与报告要求。
 
-当前实验一三题及挑战题已整合：直线、中点圆弧、颜色/线型/线宽与端点指定圆弧共用一个程序。实验二在 `integration/lab2` 继续开发，该分支与 `integration/lab1` 命名格式一致，也是GitHub默认分支；实验二功能分支以它为基础。
+当前实验一三题及挑战题已整合：直线、中点圆弧、颜色/线型/线宽与端点指定圆弧共用一个程序。实验二在 `integration/lab2` 继续开发，该分支与 `integration/lab1` 命名格式一致；实验二功能分支以它为基础。GitHub默认分支固定为 `main`，用于保留已整合的稳定版本。
 
 原本跟踪 `lab2` 的同学，在保存好本地改动后可执行：
 
@@ -18,7 +18,7 @@ git branch -u origin/integration/lab2 integration/lab2
 git remote set-head origin -a
 ```
 
-若本地已有同名分支，先检查双方提交，不要覆盖。新克隆会默认取得 `integration/lab2`。
+若本地已有同名分支，先检查双方提交，不要覆盖。新克隆默认取得 `main`；继续实验二时执行 `git switch integration/lab2`。
 
 ## 首次准备
 
@@ -81,7 +81,7 @@ git switch integration/lab2
 git pull --ff-only
 ```
 
-实验一的 `feature/arc` 与 `feature/arc-stroke` 保留为历史记录。后续功能从最新 integration/lab2 创建新分支，例如实验二裁剪：
+实验一的 `feature/arc` 与 `feature/arc-stroke` 已合并并删除分支引用，提交历史仍完整保留在 `main` 和 `integration/lab1`。第一题初始版可由提交 `033dc3b` 找回，无需为名称对称补建分支。后续功能从最新 integration/lab2 创建新分支，例如实验二裁剪：
 
 ```powershell
 git switch -c feature/lab2-clipping
