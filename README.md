@@ -1,6 +1,12 @@
 # 计算机图形学实验
 
+<<<<<<< Updated upstream
 实验一第1、2、3题及挑战题已整合到同一个程序。后续实验继续在该框架上扩展。
+=======
+实验一第1、2、3题及挑战题已整合到同一个程序。当前 `integration/lab2` 分支已完成实验二第1题（简单凹/凸多边形输入、自动闭合、合法性检查和水平扫描线填充）和第3题（Cohen-Sutherland 矩形裁剪、任意凸多边形窗口裁剪挑战题）。分支格式与 `integration/lab1` 一致。
+
+填充操作和算法说明见 [水平扫描线填充](docs/lab2-scanline-fill.md)，轮廓输入见 [多边形构造](docs/lab2-polygon.md)，后两题的接口讨论见 [实验二设计草案](docs/lab2-design-notes.md)，线段裁剪的人工验收步骤见 [裁剪验收清单](docs/lab2-clipping-acceptance.md)。
+>>>>>>> Stashed changes
 
 - [协作与首次运行指南](CONTRIBUTING.md)
 - [当前模块接口与约定](docs/lab1-extension-interfaces.md)
@@ -43,6 +49,15 @@ a2 150 420 350 420 130 1
 a3 430 380 640 460 500 520
 ```
 
+实验二任务3的裁剪命令同样在任意模式可输入：
+
+```text
+clip 0 0 400 300 100 100 300 250
+clipc 0 0 400 300 100 200 200 100 300 200
+```
+
+`clip x1 y1 x2 y2 xMin yMin xMax yMax` 用 Cohen-Sutherland 算法对线段做矩形窗口裁剪；`clipc x1 y1 x2 y2 vx1 vy1 vx2 vy2 ...`（挑战问题）用 Cyrus-Beck 算法做任意凸多边形窗口裁剪，窗口至少 3 个顶点。裁剪窗口以灰色虚线轮廓显示，可见部分按当前颜色、线型和线宽绘制；线段完全在窗口外时只绘制窗口轮廓。裁剪使用浮点几何计算，仅在最后转换为整数像素。
+
 `a2 x1 y1 x2 y2 r side` 用两个端点、半径和圆心侧确定劣弧。`side=1` 取圆心 `M+h·(-uy,ux)`，`side=-1` 取另一侧；M是弦中点，u是起点指向终点的单位向量。端点重合、弦长大于直径、半径或side无效时拒绝。
 
 `a3` 取经过第三点的那条弧，可能大于半圆。三点重合或共线时拒绝。
@@ -79,6 +94,11 @@ ls solid
 | 圆心角圆弧 | `arc_segment.hpp`、`rasterize_arc.*` | 中点圆八对称生成、角度筛选和路径排序 |
 | 挑战题 | `arc_by_endpoints.*` | 求浮点圆心，再以0.5像素弧长采样并舍入 |
 | 样式 | `rasterize_stroke.*` | 所有图形共用虚线节奏、法向扩宽与去重 |
+<<<<<<< Updated upstream
+=======
+| 多边形填充 | `polygon.*`、`scan_convert_polygon.*` | 简单多边形检查、ET/AET水平扫描、精确交点与奇偶配对 |
+| 线段裁剪 | `clip_line.*` | Cohen-Sutherland 矩形窗口、Cyrus-Beck 凸多边形窗口（挑战题），浮点几何 |
+>>>>>>> Stashed changes
 | 画布 | `canvas.*` | 独立RGB像素缓冲，忽略画布外写入 |
 | 交互 | `line_tool.hpp`、`arc_tool.*`、`arc3_tool.hpp` | 设备无关的选点状态机 |
 | 应用 | `src/main.cpp` | 命令、模式、当前样式、图形保存和统一提交 |
@@ -103,7 +123,11 @@ ls solid
 python tests/command_smoke.py
 ```
 
+<<<<<<< Updated upstream
 构建脚本运行九组C++测试：直线、画布、三种选点工具、中点圆弧、样式、挑战题，以及应用回调到画布的集成测试。Python使用标准库，非程序运行依赖；命令测试启动真实Windows程序，验证输入、错误恢复和退出。
+=======
+构建脚本运行十二组C++测试：直线、画布、三种选点工具、中点圆弧、样式、挑战题、多边形、扫描线填充、线段裁剪（含凸多边形窗口与暴力采样核对），以及应用回调到画布的集成测试。Python使用标准库，非程序运行依赖；命令测试启动真实Windows程序，验证输入、错误恢复和退出。
+>>>>>>> Stashed changes
 
 可选的真实窗口检查：
 

@@ -5,6 +5,12 @@
 #include "graphics/arc_segment.hpp"
 #include "graphics/arc_by_endpoints.hpp"
 #include "graphics/canvas.hpp"
+<<<<<<< Updated upstream
+=======
+#include "graphics/polygon.hpp"
+#include "graphics/scan_convert_polygon.hpp"
+#include "graphics/clip_line.hpp"
+>>>>>>> Stashed changes
 #include "interaction/line_tool.hpp"
 #include "interaction/arc_tool.hpp"
 #include "interaction/arc3_tool.hpp"
@@ -84,6 +90,42 @@ bool parseArcThroughThree(const std::string& input,
     return stream.eof();
 }
 
+// clip x1 y1 x2 y2 xMin yMin xMax yMax：矩形窗口裁剪（实验二任务3）
+bool parseClipRect(const std::string& input, graphics::SegmentD& segment,
+                   graphics::RectD& rect) {
+    std::istringstream stream(input);
+    if (!(stream >> segment.start.x >> segment.start.y
+                 >> segment.end.x >> segment.end.y
+                 >> rect.xMin >> rect.yMin >> rect.xMax >> rect.yMax)) return false;
+    stream >> std::ws;
+    return stream.eof();
+}
+
+// clipc x1 y1 x2 y2 vx1 vy1 vx2 vy2 ...：凸多边形窗口裁剪（挑战问题）
+bool parseClipConvex(const std::string& input, graphics::SegmentD& segment,
+                     std::vector<graphics::PointD>& window) {
+    std::istringstream stream(input);
+    if (!(stream >> segment.start.x >> segment.start.y
+                 >> segment.end.x >> segment.end.y)) return false;
+    while (stream >> std::ws, !stream.eof()) {
+        graphics::PointD vertex;
+        if (!(stream >> vertex.x >> vertex.y)) return false;
+        window.push_back(vertex);
+    }
+    return !window.empty();
+}
+
+// 裁剪后的浮点端点转回整数像素；false 表示超出整数范围。
+bool toPixel(graphics::PointD point, graphics::Point& pixel) {
+    const double roundedX = std::round(point.x);
+    const double roundedY = std::round(point.y);
+    constexpr double kLimit = static_cast<double>(std::numeric_limits<int>::max());
+    if (roundedX < -kLimit || roundedX > kLimit
+        || roundedY < -kLimit || roundedY > kLimit) return false;
+    pixel = {static_cast<int>(roundedX), static_cast<int>(roundedY)};
+    return true;
+}
+
 // w n：设置线宽（1..kMaxStrokeWidth）
 bool parseWidth(const std::string& input, int& width) {
     std::istringstream stream(input);
@@ -141,6 +183,10 @@ int main() {
               << "挑战问题（任意模式可输入）：\n"
               << "  a2 x1 y1 x2 y2 r side  两点+半径画弧，side=±1 选圆心侧\n"
               << "  a3 x1 y1 x2 y2 x3 y3  三点画弧，弧从起点经第三点走向终点\n"
+              << "实验二任务3（任意模式可输入）：\n"
+              << "  clip x1 y1 x2 y2 xMin yMin xMax yMax  Cohen-Sutherland 矩形窗口裁剪\n"
+              << "  clipc x1 y1 x2 y2 vx1 vy1 vx2 vy2 ...  凸多边形窗口裁剪（挑战问题）\n"
+              << "  窗口轮廓以灰色虚线绘制；可见部分按当前颜色、线型和线宽绘制。\n"
               << "样式命令：w n 设置线宽，ls solid|dash 设置线型，rgb r g b 设置颜色。\n"
               << "点击左侧工具直接选择模式；输入 m 仍可循环切换。\n"
               << "输入 c 清空，输入 q 退出。\n"
@@ -242,6 +288,31 @@ int main() {
         return true;
     };
 
+    // 裁剪演示：窗口轮廓（灰色虚线、无填充）+ 裁剪后线段（当前样式）。
+    // 浮点裁剪结果先取整为像素端点，再交给 Bresenham 与线宽线型模块。
+    const auto submitClipDemo = [&](const std::optional<graphics::SegmentD>& clipped,
+                                    const std::vector<graphics::Point>& windowPixels,
+                                    const char* algorithm) {
+        graphics::Polygon windowPolygon;
+        windowPolygon.vertices = windowPixels;
+        windowPolygon.stroke = graphics::StrokeStyle{{150, 150, 150}, 1,
+                                                     graphics::LineStyle::Dashed};
+        windowPolygon.fill.enabled = false;
+        if (!submitPolygon(windowPolygon)) return false;
+        if (!clipped) {
+            std::cout << algorithm << "：线段完全位于裁剪窗口之外，仅绘制窗口轮廓。\n";
+            return true;
+        }
+        graphics::LineSegment visible;
+        if (!toPixel(clipped->start, visible.start)
+            || !toPixel(clipped->end, visible.end)) {
+            std::cout << "裁剪结果超出整数坐标范围；本次未保存线段。\n";
+            return false;
+        }
+        visible.stroke = currentStyle;
+        return submitLine(visible);
+    };
+
     const auto selectMode = [&](DrawMode selected) {
         if (selected == mode) return; // 重选当前工具不丢失已选起点。
         mode = selected;
@@ -330,6 +401,60 @@ int main() {
                 if (submitArcThroughThree(arc)) {
                     lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
                 }
+            }
+            return true;
+        }
+
+        // ---- 实验二任务3：Cohen-Sutherland 矩形窗口裁剪 ----
+        if (input.rfind("clip ", 0) == 0) {
+            graphics::SegmentD segment;
+            graphics::RectD rect;
+            if (!parseClipRect(input.substr(5), segment, rect)) {
+                std::cout << "输入无效：clip 需要 x1 y1 x2 y2 xMin yMin xMax yMax。\n";
+                return true;
+            }
+            try {
+                const auto clipped = graphics::clipLineCohenSutherland(segment, rect);
+                graphics::Point tl, tr, br, bl;
+                const bool windowFits = toPixel({rect.xMin, rect.yMin}, tl)
+                    && toPixel({rect.xMax, rect.yMin}, tr)
+                    && toPixel({rect.xMax, rect.yMax}, br)
+                    && toPixel({rect.xMin, rect.yMax}, bl);
+                if (!windowFits) {
+                    std::cout << "裁剪窗口超出整数坐标范围；本次未保存。\n";
+                } else {
+                    submitClipDemo(clipped, {tl, tr, br, bl}, "Cohen-Sutherland 裁剪");
+                }
+            } catch (const std::invalid_argument& error) {
+                std::cout << "裁剪输入无效：" << error.what() << " 本次未保存。\n";
+            }
+            return true;
+        }
+
+        // ---- 挑战问题：任意凸多边形窗口裁剪 ----
+        if (input.rfind("clipc ", 0) == 0) {
+            graphics::SegmentD segment;
+            std::vector<graphics::PointD> window;
+            if (!parseClipConvex(input.substr(6), segment, window)) {
+                std::cout << "输入无效：clipc 需要 x1 y1 x2 y2 及至少 3 个窗口顶点坐标。\n";
+                return true;
+            }
+            try {
+                const auto clipped = graphics::clipLineConvexPolygon(segment, window);
+                std::vector<graphics::Point> windowPixels;
+                bool windowFits = true;
+                for (const auto vertex : window) {
+                    graphics::Point pixel;
+                    if (!toPixel(vertex, pixel)) { windowFits = false; break; }
+                    windowPixels.push_back(pixel);
+                }
+                if (!windowFits) {
+                    std::cout << "裁剪窗口超出整数坐标范围；本次未保存。\n";
+                } else {
+                    submitClipDemo(clipped, windowPixels, "凸多边形窗口裁剪");
+                }
+            } catch (const std::invalid_argument& error) {
+                std::cout << "裁剪输入无效：" << error.what() << " 本次未保存。\n";
             }
             return true;
         }
