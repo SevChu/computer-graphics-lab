@@ -29,18 +29,19 @@ void rejects(F action, const char* message) {
     throw std::runtime_error(message);
 }
 
-bool near(double a, double b) {
+// 注意不能命名为 near：MinGW 的 windef.h 会把 near/far 定义为空宏。
+bool nearEq(double a, double b) {
     return std::fabs(a - b) <= 1e-9 * std::max({1.0, std::fabs(a), std::fabs(b)});
 }
 
 // 暴力采样按固定步长扫参，端点误差上界约为步长乘以线段长度；
-// 采样核对用该容差，精确断言仍用 near/nearPoint。
+// 采样核对用该容差，精确断言仍用 nearEq/nearPoint。
 bool nearLoose(double a, double b) {
     return std::fabs(a - b) <= 1e-4 * std::max({1.0, std::fabs(a), std::fabs(b)});
 }
 
 bool nearPoint(PointD a, PointD b) {
-    return near(a.x, b.x) && near(a.y, b.y);
+    return nearEq(a.x, b.x) && nearEq(a.y, b.y);
 }
 
 bool nearPointLoose(PointD a, PointD b) {
