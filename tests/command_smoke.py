@@ -36,7 +36,7 @@ invalid = run("\n".join([
     "w 0", "w 102", "w 2 extra", "rgb 256 0 0", "ls dots", "a2 1 2",
     "a2 0 0 30 0 10 1", "a2 10 10 10 10 10 1", "a2 0 0 10 0 10 0",
     "a3 0 0 10 0 20 0", "0 0 100000 0", "m", "400 300 60001 0 0",
-    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m",
+    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m", "m",
     "w 5", "2147483647 0 2147483647 0", "10 10 10 10", "q", "",
 ]))
 for expected in ["输入无效", "两点圆弧无解", "三点圆弧无解", "线段过长",
@@ -49,3 +49,39 @@ assert "已清空画布和图形数据" in cleared, cleared
 assert "退出时共有 0 条线段、1 条圆弧" in cleared, cleared
 assert "退出时共有 1 条线段、0 条圆弧" in run("20 20 80 40")
 print("Command integration passed: styles, three arc forms, rejection, clear, q and EOF.")
+
+
+polygons = run("\n".join([
+    "poly 20 20 120 20 120 100 20 100",
+    "poly 200 20 300 20 300 100 250 60 200 100 200 20",
+    "poly 20 20 120 100 20 100 120 20",  # self crossing
+    "poly 0 0 10 0 20 0",               # collinear
+    "poly 0 0 10 0 10",                 # incomplete pair
+    "poly 0 0 10 0 10 10 0 10 extra",   # trailing junk
+    "poly 0 0 10 0 10 10 1e309 10",     # invalid coordinate
+    "poly 0 0 100000 0 100000 1 0 1",   # edge resource limit
+    "poly", "done", "undo", "q", "",
+]))
+for expected in ["已保存第 1 个多边形，4 个顶点", "已保存第 2 个多边形，5 个顶点",
+                 "多边形无效", "多边形超过限制", "输入无效", "无法闭合",
+                 "退出时共有 0 条线段、0 条圆弧、2 个多边形"]:
+    assert expected in polygons, polygons
+assert "已保存第 3 个多边形" not in polygons, polygons
+assert "0 个多边形" in run("poly 10 10 20 10 20 20\nc\nq\n")
+assert "1 个多边形" in run("poly 10 10 20 10 20 20")
+print("Polygon command integration passed: convex/concave outlines, rejection, clear and EOF.")
+
+
+filled = run("\n".join([
+    "fillrgb 240 180 60", "rgb 20 40 60", "fill on",
+    "poly 10 10 30 10 30 20 10 20",
+    "fill off", "poly 40 10 60 10 60 20 40 20",
+    "fill invalid", "fillrgb 256 0 0", "fillrgb 1 2", "fillrgb 1 2 3 extra",
+    "fill on", "poly 10 10 30 10 30 20 10 20", "q", "",
+]))
+for expected in ["填充颜色已设置为 (240, 180, 60)", "已开启多边形填充",
+                 "已关闭多边形填充", "扫描线填充 200 个像素，10 个水平区间",
+                 "仅绘制轮廓", "输入无效", "0 条圆弧、3 个多边形"]:
+    assert expected in filled, filled
+assert filled.count("扫描线填充 200 个像素，10 个水平区间") == 2, filled
+print("Scanline fill command integration passed: color, fill toggles, rectangle area and bad input recovery.")

@@ -5,15 +5,13 @@
 #include "graphics/arc_segment.hpp"
 #include "graphics/arc_by_endpoints.hpp"
 #include "graphics/canvas.hpp"
-<<<<<<< Updated upstream
-=======
 #include "graphics/polygon.hpp"
 #include "graphics/scan_convert_polygon.hpp"
 #include "graphics/clip_line.hpp"
->>>>>>> Stashed changes
 #include "interaction/line_tool.hpp"
 #include "interaction/arc_tool.hpp"
 #include "interaction/arc3_tool.hpp"
+#include "interaction/polygon_tool.hpp"
 #include "console_encoding.hpp"
 #include "win32_window.hpp"
 
@@ -32,7 +30,23 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3 };
+enum class DrawMode { Line, Arc, Arc3, Polygon };
+
+bool parsePolygon(const std::string& input, graphics::Polygon& polygon) {
+    std::istringstream stream(input);
+    std::vector<graphics::Point> vertices;
+    while (stream >> std::ws, !stream.eof()) {
+        graphics::Point point;
+        if (!(stream >> point.x >> point.y)) return false;
+        vertices.push_back(point);
+        if (vertices.size() > graphics::kMaxPolygonVertices + 1) return false;
+    }
+    // Console input may explicitly repeat the closing vertex.
+    if (vertices.size() > 1 && vertices.front().x == vertices.back().x
+        && vertices.front().y == vertices.back().y) vertices.pop_back();
+    polygon.vertices = std::move(vertices);
+    return true;
+}
 
 bool parseLine(const std::string& input, graphics::LineSegment& line) {
     std::istringstream stream(input);
@@ -167,19 +181,28 @@ int main() {
     std::vector<graphics::ArcSegment>  arcs;
     std::vector<graphics::ArcByEndpoints>       arcsByEndpoints;
     std::vector<graphics::ArcThroughThreePoints> arcsThroughThree;
+    std::vector<graphics::Polygon> polygons;
     graphics::Canvas canvas(800, 600);
+    std::optional<graphics::Canvas> polygonPreview;
     interaction::LineTool lineTool;
     interaction::ArcTool  arcTool;
     interaction::Arc3Tool arc3Tool;
+    interaction::PolygonTool polygonTool;
     graphics::StrokeStyle currentStyle;
+    graphics::FillStyle currentFill;
     DrawMode mode = DrawMode::Line;
 
-    std::cout << "计算机图形学实验一：Bresenham 直线 / 圆弧像素生成\n"
+    std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
               << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
               << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
               << "  角度按屏幕逆时针：0° 右，90° 上，180° 左，-90° 下。\n"
               << "  起始角 = 终止角（或相差 360°）时绘制整圆。\n"
               << "三点圆弧模式：用鼠标依次点击起点、终点、弧上一点。\n"
+              << "多边形：选择左侧工具，左键逐点输入，Enter闭合，Backspace撤回一点。\n"
+              << "  键盘 poly x1 y1 x2 y2 x3 y3 ... 直接提交多边形。\n"
+              << "  poly 切换多边形工具；done 完成鼠标选点；undo 撤回一点。\n"
+              << "  支持凹、凸简单多边形，默认浅蓝填充；轮廓使用当前颜色、线型和线宽。\n"
+              << "  fill on|off 开关填充；fillrgb r g b 设置填充色，rgb 设置轮廓色。\n"
               << "挑战问题（任意模式可输入）：\n"
               << "  a2 x1 y1 x2 y2 r side  两点+半径画弧，side=±1 选圆心侧\n"
               << "  a3 x1 y1 x2 y2 x3 y3  三点画弧，弧从起点经第三点走向终点\n"
@@ -192,6 +215,77 @@ int main() {
               << "输入 c 清空，输入 q 退出。\n"
               << "鼠标：直线两次点击；圆弧三次点击（圆心→起点→终点）；\n"
               << "      三点圆弧三次点击（起点→终点→弧上一点）。\n";
+
+    const auto cancelTools = [&] {
+        lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
+        polygonPreview.reset();
+    };
+
+    // Preview is separate from committed pixels. Cancellation never erases
+    // previous drawings, including shapes underneath the temporary polyline.
+    const auto refreshPolygonPreview = [&] {
+        if (polygonTool.vertices().empty()) { polygonPreview.reset(); return; }
+        auto preview = canvas;
+        const auto pixels = graphics::rasterizePolygonPath(polygonTool.vertices(), false);
+        for (auto point : pixels) preview.setPixel(point, {50, 110, 220});
+        for (const auto point : polygonTool.vertices()) {
+            for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) {
+                const auto x = std::int64_t(point.x) + dx, y = std::int64_t(point.y) + dy;
+                if (x >= 0 && x < preview.width() && y >= 0 && y < preview.height())
+                    preview.setPixel({static_cast<int>(x), static_cast<int>(y)}, {50, 110, 220});
+            }
+        }
+        polygonPreview = std::move(preview);
+    };
+
+    const auto submitPolygon = [&](const graphics::Polygon& polygon) {
+        try {
+            const auto centerline = graphics::rasterizePolygonPath(polygon.vertices);
+            const auto coverage = graphics::rasterizeStroke(centerline, polygon.stroke, true);
+            const auto spans = polygon.fill.enabled
+                ? graphics::scanConvertPolygon(polygon.vertices, {0, 0, canvas.width(), canvas.height()})
+                : std::vector<graphics::ScanSpan>{};
+            // Validate/generate everything before committing any geometry/pixels.
+            polygons.push_back(polygon);
+            std::size_t filled = 0;
+            for (const auto span : spans) filled += canvas.fillSpan(span, polygon.fill.color);
+            // Outline goes last, so the fill never paints over the stroke.
+            for (auto point : coverage) canvas.setPixel(point, polygon.stroke.color);
+            std::cout << "已保存第 " << polygons.size() << " 个多边形，"
+                      << polygon.vertices.size() << " 个顶点，轮廓覆盖 "
+                      << coverage.size() << " 个像素；";
+            if (polygon.fill.enabled) {
+                std::cout << "扫描线填充 " << filled << " 个像素，"
+                          << spans.size() << " 个水平区间。\n";
+            } else {
+                std::cout << "仅绘制轮廓。\n";
+            }
+            return true;
+        } catch (const std::invalid_argument& error) {
+            std::cout << "多边形无效：" << error.what() << " 本次未保存。\n";
+        } catch (const std::length_error& error) {
+            std::cout << "多边形超过限制：" << error.what() << " 本次未保存。\n";
+        }
+        return false;
+    };
+
+    const auto finishPolygon = [&] {
+        if (mode != DrawMode::Polygon) return;
+        try {
+            if (submitPolygon(polygonTool.finish(currentStyle, currentFill))) {
+                polygonTool.cancel(); polygonPreview.reset();
+            }
+        } catch (const std::invalid_argument& error) {
+            std::cout << "无法闭合：" << error.what() << " 已保留选点，可继续选点或撤回。\n";
+        }
+    };
+
+    const auto undoPolygonPoint = [&] {
+        if (mode != DrawMode::Polygon) return;
+        polygonTool.undo();
+        refreshPolygonPreview();
+        std::cout << "多边形当前有 " << polygonTool.vertices().size() << " 个待选顶点。\n";
+    };
 
     // 中心线 → 线型/线宽覆盖 → 画布；返回覆盖像素数，失败返回 nullopt。
     const auto drawCoverage = [&](const std::vector<graphics::Point>& centerline,
@@ -316,12 +410,11 @@ int main() {
     const auto selectMode = [&](DrawMode selected) {
         if (selected == mode) return; // 重选当前工具不丢失已选起点。
         mode = selected;
-        lineTool.cancel();
-        arcTool.cancel();
-        arc3Tool.cancel();
+        cancelTools();
         std::cout << "已切换到"
                   << (mode == DrawMode::Line ? "直线"
-                      : mode == DrawMode::Arc ? "圆弧" : "三点圆弧")
+                      : mode == DrawMode::Arc ? "圆弧"
+                      : mode == DrawMode::Arc3 ? "三点圆弧" : "多边形")
                   << "模式。\n";
     };
 
@@ -329,15 +422,59 @@ int main() {
         if (input == "q" || input == "Q") return false;
         if (input == "m" || input == "M") {
             selectMode(mode == DrawMode::Line ? DrawMode::Arc
-                     : mode == DrawMode::Arc ? DrawMode::Arc3 : DrawMode::Line);
+                     : mode == DrawMode::Arc ? DrawMode::Arc3
+                     : mode == DrawMode::Arc3 ? DrawMode::Polygon : DrawMode::Line);
             return true;
         }
         if (input == "c" || input == "C") {
             lines.clear(); arcs.clear();
             arcsByEndpoints.clear(); arcsThroughThree.clear();
+            polygons.clear();
             canvas.clear();
-            lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+            cancelTools();
             std::cout << "已清空画布和图形数据。\n";
+            return true;
+        }
+
+        if (input == "poly") { selectMode(DrawMode::Polygon); return true; }
+        if ((input.empty() || input == "done") && mode == DrawMode::Polygon) {
+            finishPolygon(); return true;
+        }
+        if (input == "undo" && mode == DrawMode::Polygon) {
+            undoPolygonPoint(); return true;
+        }
+        if (input.rfind("poly ", 0) == 0) {
+            graphics::Polygon polygon;
+            if (!parsePolygon(input.substr(5), polygon)) {
+                std::cout << "输入无效：poly 后需要成对的整数顶点坐标，最多128个顶点。\n";
+            } else {
+                polygon.stroke = currentStyle;
+                polygon.fill = currentFill;
+                if (submitPolygon(polygon)) cancelTools();
+            }
+            return true;
+        }
+
+        // Fill configuration is independent of stroke configuration.
+        if (input.rfind("fill ", 0) == 0) {
+            const auto value = input.substr(5);
+            if (value == "on" || value == "off") {
+                currentFill.enabled = value == "on";
+                std::cout << (currentFill.enabled ? "已开启多边形填充。\n" : "已关闭多边形填充。\n");
+            } else {
+                std::cout << "输入无效：fill 只能指定 on 或 off。\n";
+            }
+            return true;
+        }
+        if (input.rfind("fillrgb ", 0) == 0) {
+            graphics::Color color;
+            if (parseColor(input.substr(8), color)) {
+                currentFill.color = color;
+                std::cout << "填充颜色已设置为 (" << int(color.red) << ", "
+                          << int(color.green) << ", " << int(color.blue) << ")。\n";
+            } else {
+                std::cout << "输入无效：填充颜色需为三个 0..255 的整数。\n";
+            }
             return true;
         }
 
@@ -387,7 +524,7 @@ int main() {
             } else {
                 arc.stroke = currentStyle;
                 if (submitArcByEndpoints(arc)) {
-                    lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+                    cancelTools();
                 }
             }
             return true;
@@ -399,7 +536,7 @@ int main() {
             } else {
                 arc.stroke = currentStyle;
                 if (submitArcThroughThree(arc)) {
-                    lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+                    cancelTools();
                 }
             }
             return true;
@@ -475,9 +612,12 @@ int main() {
                 arc.stroke = currentStyle;
                 if (submitArc(arc)) { arcTool.cancel(); }
             }
-        } else {
+        } else if (mode == DrawMode::Arc3) {
             std::cout << "三点圆弧模式请用鼠标依次点击起点、终点、弧上一点；"
                          "键盘请输入 a3 x1 y1 x2 y2 x3 y3。\n";
+        } else {
+            std::cout << "多边形模式：左键逐点输入，Enter或done闭合，Backspace或undo撤回；"
+                         "键盘请输入 poly x1 y1 x2 y2 x3 y3 ...。\n";
         }
         return true;
     };
@@ -487,6 +627,7 @@ int main() {
         platform::WindowCallbacks callbacks;
         callbacks.onInput = [&](const std::string& input) {
             const bool keepRunning = handleInput(input);
+            refreshPolygonPreview();
             if (keepRunning) std::cout << "> " << std::flush;
             return keepRunning;
         };
@@ -515,7 +656,7 @@ int main() {
                 } else {
                     std::cout << "选点无效：圆弧起点和终点方向不能与圆心重合，请重新选点。\n";
                 }
-            } else {
+            } else if (mode == DrawMode::Arc3) {
                 const auto arc = arc3Tool.click(point);
                 if (arc) {
                     graphics::ArcThroughThreePoints styled = *arc;
@@ -526,16 +667,42 @@ int main() {
                 } else if (arc3Tool.state() == interaction::Arc3Tool::State::HaveEnd) {
                     std::cout << "已选择终点，请点击圆弧要经过的一点。\n";
                 }
+            } else {
+                try {
+                    auto candidate = polygonTool;
+                    candidate.click(point);
+                    (void)graphics::rasterizePolygonPath(candidate.vertices(), false);
+                    polygonTool = std::move(candidate);
+                    refreshPolygonPreview();
+                    std::cout << "已选择第 " << polygonTool.vertices().size()
+                              << " 个顶点；Enter闭合，Backspace撤回，右键或Esc取消。\n";
+                } catch (const std::invalid_argument& error) {
+                    std::cout << "选点无效：" << error.what() << " 已保留之前的顶点。\n";
+                } catch (const std::length_error& error) {
+                    std::cout << "选点超过限制：" << error.what() << " 已保留之前的顶点。\n";
+                }
             }
             std::cout << "> " << std::flush;
         };
 
         callbacks.onCancel = [&] {
-            lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel();
+            cancelTools();
             std::cout << "\n已取消当前选点。\n> " << std::flush;
         };
 
+        callbacks.onFinish = [&] { finishPolygon(); std::cout << "> " << std::flush; };
+        callbacks.onUndoPoint = [&] { undoPolygonPoint(); std::cout << "> " << std::flush; };
+        callbacks.displayCanvas = [&]() -> const graphics::Canvas& {
+            return polygonPreview ? *polygonPreview : canvas;
+        };
+
         callbacks.title = [&] {
+            if (mode == DrawMode::Polygon) {
+                return std::wstring(L"图形学实验二｜多边形模式｜已选 ")
+                    + std::to_wstring(polygonTool.vertices().size())
+                    + (currentFill.enabled ? L" 点｜填充开启｜" : L" 点｜仅轮廓｜")
+                    + L"Enter闭合，Backspace撤回";
+            }
             if (mode == DrawMode::Line) {
                 if (lineTool.start()) {
                     const auto start = *lineTool.start();
@@ -570,10 +737,11 @@ int main() {
             {static_cast<int>(DrawMode::Line), L"直线", L"依次点击起点、终点。"},
             {static_cast<int>(DrawMode::Arc), L"圆心角圆弧", L"依次点击圆心、起点、终点方向。"},
             {static_cast<int>(DrawMode::Arc3), L"三点圆弧", L"依次点击起点、终点、弧上一点。"},
+            {static_cast<int>(DrawMode::Polygon), L"多边形", L"左键选点，回车闭合\n退格撤回，Esc取消\n填充设置见控制台"},
         };
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
-            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Arc3)) return;
+            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Polygon)) return;
             selectMode(static_cast<DrawMode>(id));
             std::cout << "> " << std::flush;
         };
@@ -586,5 +754,5 @@ int main() {
 
     std::cout << "退出时共有 " << lines.size() << " 条线段、"
               << arcs.size() + arcsByEndpoints.size() + arcsThroughThree.size()
-              << " 条圆弧。\n";
+              << " 条圆弧、" << polygons.size() << " 个多边形。\n";
 }

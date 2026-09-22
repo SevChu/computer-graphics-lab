@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 3, "sidebar must expose all three tools");
+    expect(cb.tools.size() == 4, "sidebar must expose all four tools");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -25,6 +25,8 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onToolSelected(lineId);
     cb.onToolSelected(arc3Id);
     expect(titleHas(L"左键选择起点"), "switching away must cancel unfinished tool selection");
+    cb.onInput("m");
+    expect(cb.selectedTool() == cb.tools[3].id, "cycle must include polygon");
     cb.onInput("m");
     expect(cb.selectedTool() == lineId, "keyboard mode cycling must update sidebar state");
     cb.onToolSelected(-1);
@@ -39,6 +41,11 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
            && !canvasPointFromClient({kSidebarWidth, 600}, 800, 600)
            && !canvasPointFromClient({kSidebarWidth, -1}, 800, 600),
            "panel and out-of-canvas clicks must not draw");
+
+    cb.onInput("poly 300 300 340 300 340 340 300 340");
+    expect(pixel(320,320) == 0xB4D2FA && pixel(300,320) == 0,
+           "default fill must be light blue with black outline drawn last");
+    clear();
 
     expect(cb.onInput("rgb 200 30 40"), "color command must keep running");
     expect(cb.onInput("w 2"), "width command must keep running");
@@ -83,6 +90,100 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onInput("ls dash"); cb.onInput("w 4"); cb.onInput("20 40 50 40");
     expect(pixel(20, 40) == 0x1E963C && pixel(26, 40) == 0xFFFFFF
            && pixel(30, 40) == 0x1E963C, "wide dash must leave gaps on actual canvas");
+
+    clear(); cb.onInput("w 1"); cb.onInput("ls solid");
+    cb.onInput("fill off"); // retain and verify the explicit outline-only mode
+    const int polygonId = cb.tools[3].id;
+    cb.onToolSelected(polygonId);
+    expect(titleHas(L"多边形模式") && titleHas(L"已选 0 点"), "polygon mode title");
+    cb.onCanvasClick({100,100}); cb.onCanvasClick({160,100});
+    const auto blank = canvas.pixels();
+    expect(pixel(130,100) == 0xFFFFFF, "draft must not change committed canvas");
+    expect(cb.displayCanvas().pixels()[100*canvas.width()+130] == 0x326EDC,
+           "open polygon preview must show connecting edge");
+    cb.onFinish();
+    expect(titleHas(L"已选 2 点") && canvas.pixels() == blank, "premature Enter retains draft");
+    cb.onToolSelected(polygonId);
+    expect(titleHas(L"已选 2 点"), "reselect polygon retains draft");
+    cb.onCanvasClick({130,100});
+    expect(titleHas(L"已选 2 点"), "overlapping new edge rejected");
+    cb.onCanvasClick({160,160}); cb.onCanvasClick({180,160}); cb.onCanvasClick({180,120});
+    cb.onFinish();
+    expect(titleHas(L"已选 5 点") && canvas.pixels() == blank,
+           "intersecting closing edge must not commit any pixels");
+    cb.onUndoPoint(); cb.onInput("undo"); cb.onCanvasClick({100,160});
+    cb.onFinish();
+    expect(titleHas(L"已选 0 点"), "successful Enter resets draft");
+    expect(pixel(130,100) == 0x1E963C && pixel(100,130) == 0x1E963C
+           && pixel(160,130) == 0x1E963C && pixel(130,160) == 0x1E963C,
+           "all four edges, including final edge, must be drawn");
+    expect(pixel(130,130) == 0xFFFFFF, "polygon interior remains unfilled");
+    expect(cb.displayCanvas().pixels() == canvas.pixels(), "finished preview disappears");
+    const auto savedRectangle = canvas.pixels();
+    cb.onCanvasClick({100,100}); cb.onCanvasClick({160,100});
+    cb.onCancel();
+    expect(canvas.pixels() == savedRectangle && cb.displayCanvas().pixels() == savedRectangle,
+           "cancel restores existing shape under preview exactly");
+    cb.onCanvasClick({200,200});
+    cb.onInput("poly 1 2 3"); cb.onInput("poly 0 0 10 10 0 10 10 0");
+    expect(titleHas(L"已选 1 点") && canvas.pixels() == savedRectangle,
+           "bad syntax and invalid polygon must retain draft and committed pixels");
+    cb.onToolSelected(lineId);
+    expect(cb.displayCanvas().pixels() == savedRectangle, "switching tools removes preview");
+    cb.onToolSelected(polygonId);
+    expect(titleHas(L"已选 0 点"), "switching away resets polygon draft");
+
+    cb.onCanvasClick({400,400});
+    cb.onInput("poly 200 200 280 200 280 280 240 240 200 280 200 200");
+    expect(titleHas(L"已选 0 点"), "valid keyboard polygon cancels pending point");
+    expect(pixel(240,200) == 0x1E963C && pixel(240,220) == 0xFFFFFF,
+           "keyboard concave polygon draws outline only");
+    cb.onCanvasClick({300,300}); cb.onCanvasClick({340,300}); cb.onCanvasClick({340,340});
+    cb.onInput("done");
+    expect(titleHas(L"已选 0 点") && pixel(320,320) == 0x1E963C,
+           "console completion must close triangle");
+    cb.onCanvasClick({350,350}); cb.onCanvasClick({390,350}); cb.onCanvasClick({390,390});
+    cb.onInput("");
+    expect(titleHas(L"已选 0 点") && pixel(370,370) == 0x1E963C,
+           "console Enter must also finish polygon");
+    cb.onCanvasClick({500,500});
+    clear();
+    expect(titleHas(L"已选 0 点")
+           && std::all_of(cb.displayCanvas().pixels().begin(), cb.displayCanvas().pixels().end(),
+                          [](auto c) { return c == 0xFFFFFF; }), "clear removes saved polygons and draft");
+    cb.onInput("fill on"); cb.onInput("fillrgb 240 180 60"); cb.onInput("rgb 20 40 60");
+    cb.onInput("poly 100 100 220 100 220 220 180 220 180 140 140 140 140 220 100 220");
+    expect(pixel(120,180) == 0xF0B43C && pixel(200,180) == 0xF0B43C
+           && pixel(160,180) == 0xFFFFFF, "concave fill must preserve the middle notch");
+    expect(pixel(100,180) == 0x14283C && pixel(160,100) == 0x14283C,
+           "outline color is independent and drawn over fill");
+    const auto filledCanvas = canvas.pixels();
+    cb.onCanvasClick({100,160}); cb.onCanvasClick({200,160}); cb.onCancel();
+    expect(canvas.pixels() == filledCanvas && cb.displayCanvas().pixels() == filledCanvas,
+           "cancel preview over fill restores original colors");
+    cb.onInput("fill invalid"); cb.onInput("fillrgb 999 0 0");
+    cb.onCanvasClick({300,300}); cb.onCanvasClick({350,300}); cb.onCanvasClick({350,350}); cb.onCanvasClick({300,350});
+    cb.onFinish();
+    expect(pixel(320,320) == 0xF0B43C, "mouse finish uses fill settings; bad commands preserve them");
+    cb.onInput("fillrgb 10 100 200");
+    expect(pixel(320,320) == 0xF0B43C, "changing fill style must not recolor saved polygons");
+    cb.onInput("ls dash"); cb.onInput("w 3");
+    cb.onInput("poly 400 300 480 300 480 380 400 380");
+    expect(pixel(440,340) == 0x0A64C8 && pixel(490,340) == 0xFFFFFF,
+           "geometric fill works with dashed wide outlines without leaking");
+    const auto beforeRejected = canvas.pixels();
+    cb.onInput("poly 2147483640 0 2147483647 0 2147483647 7 2147483640 7");
+    expect(canvas.pixels() == beforeRejected, "stroke overflow must not leave partially filled polygon");
+    cb.onInput("w 1"); cb.onInput("ls solid"); cb.onInput("fill off");
+    cb.onInput("poly 500 300 540 300 540 340 500 340");
+    expect(pixel(520,320) == 0xFFFFFF, "fill off keeps new polygon interior untouched");
+    clear(); cb.onInput("fill on");
+    cb.onInput("poly -10 -10 810 -10 810 610 -10 610");
+    expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(),
+                      [](auto c) { return c == 0x0A64C8; }), "offscreen edges can enclose the entire visible canvas");
+    clear();
+    expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(),
+                      [](auto c) { return c == 0xFFFFFF; }), "clear removes filled polygons");
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }

@@ -7,7 +7,18 @@
 3. `Reference/计算机图形学实验.pdf`：实验原始要求。
 4. `Reference/《计算机图形学》课程项目考核说明.pdf`：最终二维动画项目与报告要求。
 
-当前实验一三题及挑战题已整合：直线、中点圆弧、颜色/线型/线宽与端点指定圆弧共用一个程序。后续实验从最新 main 创建新分支。
+当前实验一三题及挑战题已整合：直线、中点圆弧、颜色/线型/线宽与端点指定圆弧共用一个程序。实验二在 `integration/lab2` 继续开发，该分支与 `integration/lab1` 命名格式一致；实验二功能分支以它为基础。GitHub默认分支固定为 `main`，用于保留已整合的稳定版本。
+
+原本跟踪 `lab2` 的同学，在保存好本地改动后可执行：
+
+```powershell
+git branch -m lab2 integration/lab2
+git fetch origin
+git branch -u origin/integration/lab2 integration/lab2
+git remote set-head origin -a
+```
+
+若本地已有同名分支，先检查双方提交，不要覆盖。新克隆默认取得 `main`；继续实验二时执行 `git switch integration/lab2`。
 
 ## 首次准备
 
@@ -45,7 +56,7 @@ g++ --version
 
 第一次先确认：
 
-- 九组C++测试通过；有Python时再运行 `python tests/command_smoke.py`。
+- 十一组C++测试通过；有Python时再运行 `python tests/command_smoke.py`。
 - 控制台输入 `100 100 700 400`，窗口中出现线段。
 - 鼠标左键点击两次可以画线，右键或 Esc 可以取消未完成选点。
 - `c` 清空；`q` 或关闭画布窗口退出。
@@ -66,11 +77,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 ```powershell
 git status
-git switch main
+git switch integration/lab2
 git pull --ff-only
 ```
 
-实验一的 `feature/arc` 与 `feature/arc-stroke` 保留为历史记录。后续功能从最新 main 创建新分支，例如实验二裁剪：
+实验一的 `feature/arc` 与 `feature/arc-stroke` 已合并并删除分支引用，提交历史仍完整保留在 `main` 和 `integration/lab1`。第一题初始版可由提交 `033dc3b` 找回，无需为名称对称补建分支。后续功能从最新 integration/lab2 创建新分支，例如实验二裁剪：
 
 ```powershell
 git switch -c feature/lab2-clipping
@@ -93,7 +104,7 @@ git commit -m "实现线段裁剪"
 git push -u origin feature/lab2-clipping
 ```
 
-GitHub 页面会提供创建 Pull Request 的入口，目标分支选择 `main`。说明实现了什么、接口是否变化，以及实际执行了哪些验证。小组查看改动并运行验证后再合并；默认不直接向 `main` 推送日常功能修改。
+GitHub 页面会提供创建 Pull Request 的入口，目标分支选择 `integration/lab2`。说明实现了什么、接口是否变化，以及实际执行了哪些验证。小组查看改动并运行验证后再合并；默认不直接向 `integration/lab2` 推送日常功能修改。
 
 这里是协作约定，不代表已经配置了平台强制保护规则。
 
@@ -102,7 +113,7 @@ GitHub 页面会提供创建 Pull Request 的入口，目标分支选择 `main`�
 - 圆弧实现优先新增自己的头文件和源文件；样式实现同理。
 - 改动 `types.hpp`、`main.cpp`、`build.ps1` 等共享文件前先在组内说明。
 - 接口文档已更新为实际约定。修改角度语义、像素顺序和样式接口前先讨论并同步更新文档与测试。
-- 功能分支开发期间需要同步最新 `main` 时，先提交或保存本地改动，再执行 `git fetch origin` 和 `git merge origin/main`。遇到冲突一起查看，不要强行用一方文件覆盖所有内容。
+- 功能分支开发期间需要同步最新 `integration/lab2` 时，先提交或保存本地改动，再执行 `git fetch origin` 和 `git merge origin/integration/lab2`。遇到冲突一起查看，不要强行用一方文件覆盖所有内容。
 - 保持原有第1题功能可用；新增模块也应有对应的正确性验证。
 
 ## 提交哪些文件

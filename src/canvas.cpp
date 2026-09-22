@@ -36,4 +36,13 @@ bool Canvas::setPixel(Point point, Color color) {
     return true;
 }
 
+std::size_t Canvas::fillSpan(ScanSpan span, Color color) {
+    if (span.y < 0 || span.y >= height_) return 0;
+    const int begin = std::max(0, span.xBegin), end = std::min(width_, span.xEnd);
+    if (begin >= end) return 0;
+    const auto row = static_cast<std::size_t>(span.y) * width_;
+    std::fill(pixels_.begin() + row + begin, pixels_.begin() + row + end, pack(color));
+    return static_cast<std::size_t>(end - begin);
+}
+
 } // namespace graphics

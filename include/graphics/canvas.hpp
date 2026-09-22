@@ -1,6 +1,8 @@
 #pragma once
 
 #include "graphics/types.hpp"
+#include "graphics/scan_span.hpp"
+#include <cstddef>
 
 #include <cstdint>
 #include <vector>
@@ -20,6 +22,9 @@ public:
     void clear(Color color = {255, 255, 255});
     // Returns false outside the canvas. Never clamps points onto the border.
     bool setPixel(Point point, Color color);
+    // Paint an exclusive-end horizontal run, clipped to the canvas.
+    // Empty/reversed runs and off-canvas rows do nothing. Returns written count.
+    std::size_t fillSpan(ScanSpan span, Color color);
 
 private:
     int width_;
