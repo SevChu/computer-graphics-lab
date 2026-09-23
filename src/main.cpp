@@ -13,6 +13,7 @@
 #include "interaction/polygon_tool.hpp"
 #include "console_encoding.hpp"
 #include "win32_window.hpp"
+#include "graphics/scanline_fill.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,7 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3, Polygon };
+enum class DrawMode { Line, Arc, Arc3, Polygon, Fill };
 
 bool parsePolygon(const std::string& input, graphics::Polygon& polygon) {
     std::istringstream stream(input);
@@ -165,7 +166,8 @@ int main() {
               << "  键盘 poly x1 y1 x2 y2 x3 y3 ... 直接提交多边形。\n"
               << "  poly 切换多边形工具；done 完成鼠标选点；undo 撤回一点。\n"
               << "  支持凹、凸简单多边形，默认浅蓝填充；轮廓使用当前颜色、线型和线宽。\n"
-              << "  fill on|off 开关填充；fillrgb r g b 设置填充色，rgb 设置轮廓色。\n"
+              << "  fill on|off 开关多边形填充；\nfillrgb r g b 设置填充色，rgb 设置轮廓色。\n"
+              <<"\n"
               << "挑战问题（任意模式可输入）：\n"
               << "  a2 x1 y1 x2 y2 r side  两点+半径画弧，side=±1 选圆心侧\n"
               << "  a3 x1 y1 x2 y2 x3 y3  三点画弧，弧从起点经第三点走向终点\n"
@@ -346,18 +348,22 @@ int main() {
         mode = selected;
         cancelTools();
         std::cout << "已切换到"
-                  << (mode == DrawMode::Line ? "直线"
-                      : mode == DrawMode::Arc ? "圆弧"
-                      : mode == DrawMode::Arc3 ? "三点圆弧" : "多边形")
-                  << "模式。\n";
+          << (mode == DrawMode::Line ? "直线"
+              : mode == DrawMode::Arc ? "圆心角圆弧"
+              : mode == DrawMode::Arc3 ? "三点圆弧"
+              : mode == DrawMode::Polygon ? "多边形"
+              : "区域填充")
+          << "模式。\n";
     };
 
     const auto handleInput = [&](const std::string& input) {
         if (input == "q" || input == "Q") return false;
         if (input == "m" || input == "M") {
-            selectMode(mode == DrawMode::Line ? DrawMode::Arc
-                     : mode == DrawMode::Arc ? DrawMode::Arc3
-                     : mode == DrawMode::Arc3 ? DrawMode::Polygon : DrawMode::Line);
+           selectMode(mode == DrawMode::Line ? DrawMode::Arc
+         : mode == DrawMode::Arc ? DrawMode::Arc3
+         : mode == DrawMode::Arc3 ? DrawMode::Polygon
+         : mode == DrawMode::Polygon ? DrawMode::Fill
+                                     : DrawMode::Line);
             return true;
         }
         if (input == "c" || input == "C") {
@@ -385,6 +391,23 @@ int main() {
                 polygon.stroke = currentStyle;
                 polygon.fill = currentFill;
                 if (submitPolygon(polygon)) cancelTools();
+            }
+            return true;
+        }
+        if (input.rfind("flood ", 0) == 0) {
+            std::istringstream stream(input.substr(6));
+            graphics::Point seed;
+            if (!(stream >> seed.x >> seed.y)) {
+                std::cout << "输入无效：flood 需要 x y 两个整数。\n";
+            } else {
+                stream >> std::ws;
+                if (!stream.eof()) {
+                    std::cout << "输入无效：flood 只接受 x y 两个整数。\n";
+                } else {
+                    const std::size_t filled =
+                        graphics::scanlineFill(canvas, seed, currentFill.color);
+                    std::cout << "扫描线种子填充已改写 " << filled << " 个像素。\n";
+                }
             }
             return true;
         }
@@ -495,7 +518,10 @@ int main() {
         } else if (mode == DrawMode::Arc3) {
             std::cout << "三点圆弧模式请用鼠标依次点击起点、终点、弧上一点；"
                          "键盘请输入 a3 x1 y1 x2 y2 x3 y3。\n";
-        } else {
+        } else if (mode == DrawMode::Fill) {
+            std::cout << "区域填充模式：左键点击要填充的区域；"
+                        "键盘请输入 flood x y。\n";
+        }else {
             std::cout << "多边形模式：左键逐点输入，Enter或done闭合，Backspace或undo撤回；"
                          "键盘请输入 poly x1 y1 x2 y2 x3 y3 ...。\n";
         }
@@ -547,7 +573,15 @@ int main() {
                 } else if (arc3Tool.state() == interaction::Arc3Tool::State::HaveEnd) {
                     std::cout << "已选择终点，请点击圆弧要经过的一点。\n";
                 }
-            } else {
+            }  else if (mode == DrawMode::Fill) {
+                    const std::size_t filled =
+                        graphics::scanlineFill(canvas, point, currentFill.color);
+                    if (filled == 0) {
+                        std::cout << "填充无效：起点越界，或该点颜色与填充色相同。\n";
+                    } else {
+                        std::cout << "扫描线种子填充已改写 " << filled << " 个像素。\n";
+                    }
+                }else {
                 try {
                     auto candidate = polygonTool;
                     candidate.click(point);
@@ -583,6 +617,9 @@ int main() {
                     + (currentFill.enabled ? L" 点｜填充开启｜" : L" 点｜仅轮廓｜")
                     + L"Enter闭合，Backspace撤回";
             }
+            if (mode == DrawMode::Fill) {
+                return std::wstring(L"图形学实验二｜区域填充｜左键点击要填充的区域");
+            }
             if (mode == DrawMode::Line) {
                 if (lineTool.start()) {
                     const auto start = *lineTool.start();
@@ -602,6 +639,7 @@ int main() {
                     return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧终点");
                 }
             }
+
             switch (arc3Tool.state()) {
             case interaction::Arc3Tool::State::Idle:
                 return std::wstring(L"图形学实验一｜三点圆弧模式｜左键选择起点");
@@ -618,10 +656,12 @@ int main() {
             {static_cast<int>(DrawMode::Arc), L"圆心角圆弧", L"依次点击圆心、起点、终点方向。"},
             {static_cast<int>(DrawMode::Arc3), L"三点圆弧", L"依次点击起点、终点、弧上一点。"},
             {static_cast<int>(DrawMode::Polygon), L"多边形", L"左键选点，回车闭合\n退格撤回，Esc取消\n填充设置见控制台"},
+            {static_cast<int>(DrawMode::Fill), L"区域填充",
+ L"左键点击目标区域，\n按当前填充色做 4-连通扫描线填充。\n可用 fillrgb r g b 修改填充色。"},
         };
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
-            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Polygon)) return;
+            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Fill)) return;
             selectMode(static_cast<DrawMode>(id));
             std::cout << "> " << std::flush;
         };

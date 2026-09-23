@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 4, "sidebar must expose all four tools");
+    expect(cb.tools.size() == 5, "sidebar must expose all five tools");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -27,6 +27,8 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     expect(titleHas(L"左键选择起点"), "switching away must cancel unfinished tool selection");
     cb.onInput("m");
     expect(cb.selectedTool() == cb.tools[3].id, "cycle must include polygon");
+    cb.onInput("m");
+    expect(cb.selectedTool() == cb.tools[4].id, "cycle must include seed fill");
     cb.onInput("m");
     expect(cb.selectedTool() == lineId, "keyboard mode cycling must update sidebar state");
     cb.onToolSelected(-1);
@@ -184,6 +186,25 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     clear();
     expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(),
                       [](auto c) { return c == 0xFFFFFF; }), "clear removes filled polygons");
+    cb.onInput("fill off"); cb.onInput("fillrgb 180 210 250");
+    cb.onInput("poly 10 10 30 10 30 30 10 30");
+    cb.onToolSelected(cb.tools[4].id);
+    expect(titleHas(L"区域填充"), "sidebar must select seed fill mode");
+    cb.onCanvasClick({15,15});
+    expect(pixel(15,15) == 0xB4D2FA && pixel(100,100) == 0xFFFFFF,
+           "mouse seed fill must recolor only the enclosed region");
+    const auto seedFilled = canvas.pixels();
+    cb.onCanvasClick({15,15});
+    expect(canvas.pixels() == seedFilled, "same color seed fill must be a no-op");
+    cb.onInput("fillrgb 240 180 60"); cb.onInput("flood 15 15");
+    expect(pixel(15,15) == 0xF0B43C && pixel(100,100) == 0xFFFFFF,
+           "keyboard seed fill must use current fill color");
+    const auto recolored = canvas.pixels();
+    cb.onInput("flood -1 15"); cb.onInput("flood 15 15 extra");
+    expect(canvas.pixels() == recolored, "invalid seed commands must leave pixels unchanged");
+    clear();
+    expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(),
+                      [](auto c) { return c == 0xFFFFFF; }), "clear removes seed fill");
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }
