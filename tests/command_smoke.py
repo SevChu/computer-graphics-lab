@@ -132,3 +132,23 @@ assert "另有" not in cleared_clip, cleared_clip
 min_coordinate = run("clip -2147483648 0 -2147483648 1 -2147483648 0 -2147483648 1\nq\n")
 assert "退出时共有 1 条线段、0 条圆弧、0 个多边形" in min_coordinate, min_coordinate
 print("Clipping command integration passed: degenerate windows, overflow, convexity, atomic rejection and clear.")
+
+# Challenge: non-rectangular windows must work through the real command path.
+triangle = "400 100 700 500 100 500"
+triangle_reverse = "100 500 700 500 400 100"
+hexagon = "200 100 600 100 700 300 600 500 200 500 100 300"
+for command, pixels in [
+    (f"clipc 100 300 700 300 {triangle}", 301),
+    (f"clipc 100 300 700 300 {triangle_reverse}", 301),
+    (f"clipc 0 200 800 200 {hexagon}", 501),
+    (f"clipc 300 300 500 300 {hexagon}", 201),
+    (f"clipc 0 100 800 100 {triangle}", 1),
+    (f"clipc 0 500 800 500 {triangle}", 601),
+]:
+    out = run(command + "\nq\n")
+    assert f"线宽 1，覆盖 {pixels} 个像素" in out, out
+    assert "退出时共有 1 条线段、0 条圆弧、1 个多边形" in out, out
+outside_convex = run(f"clipc 0 0 50 0 {hexagon}\nq\n")
+assert "线段完全位于裁剪窗口之外" in outside_convex, outside_convex
+assert "退出时共有 0 条线段、0 条圆弧、1 个多边形" in outside_convex, outside_convex
+print("Challenge integration passed: triangle, hexagon, reversed winding, vertex/edge contact and outside.")
