@@ -133,9 +133,11 @@ bool parseClipConvex(const std::string& input, graphics::SegmentD& segment,
 bool toPixel(graphics::PointD point, graphics::Point& pixel) {
     const double roundedX = std::round(point.x);
     const double roundedY = std::round(point.y);
-    constexpr double kLimit = static_cast<double>(std::numeric_limits<int>::max());
-    if (roundedX < -kLimit || roundedX > kLimit
-        || roundedY < -kLimit || roundedY > kLimit) return false;
+    constexpr double kMin = static_cast<double>(std::numeric_limits<int>::min());
+    constexpr double kMax = static_cast<double>(std::numeric_limits<int>::max());
+    if (!std::isfinite(roundedX) || !std::isfinite(roundedY)
+        || roundedX < kMin || roundedX > kMax
+        || roundedY < kMin || roundedY > kMax) return false;
     pixel = {static_cast<int>(roundedX), static_cast<int>(roundedY)};
     return true;
 }
@@ -182,6 +184,8 @@ int main() {
     std::vector<graphics::ArcByEndpoints>       arcsByEndpoints;
     std::vector<graphics::ArcThroughThreePoints> arcsThroughThree;
     std::vector<graphics::Polygon> polygons;
+    // Zero-area clipping windows are lines/points, not invalid Polygon objects.
+    std::vector<graphics::LineSegment> degenerateClipWindows;
     graphics::Canvas canvas(800, 600);
     std::optional<graphics::Canvas> polygonPreview;
     interaction::LineTool lineTool;
@@ -387,24 +391,67 @@ int main() {
     const auto submitClipDemo = [&](const std::optional<graphics::SegmentD>& clipped,
                                     const std::vector<graphics::Point>& windowPixels,
                                     const char* algorithm) {
-        graphics::Polygon windowPolygon;
-        windowPolygon.vertices = windowPixels;
-        windowPolygon.stroke = graphics::StrokeStyle{{150, 150, 150}, 1,
-                                                     graphics::LineStyle::Dashed};
-        windowPolygon.fill.enabled = false;
-        if (!submitPolygon(windowPolygon)) return false;
-        if (!clipped) {
-            std::cout << algorithm << "：线段完全位于裁剪窗口之外，仅绘制窗口轮廓。\n";
+        try {
+            // Rounding a narrow floating-point window may also collapse edges.
+            std::vector<graphics::Point> vertices;
+            for (const auto p : windowPixels) {
+                if (vertices.empty() || p.x != vertices.back().x || p.y != vertices.back().y)
+                    vertices.push_back(p);
+            }
+            if (vertices.size() > 1 && vertices.front().x == vertices.back().x
+                && vertices.front().y == vertices.back().y) vertices.pop_back();
+            if (vertices.empty()) throw std::invalid_argument("裁剪窗口没有可显示的顶点。");
+            const graphics::StrokeStyle windowStyle{{150,150,150}, 1, graphics::LineStyle::Dashed};
+            const bool degenerate = vertices.size() <= 2;
+            graphics::Polygon windowPolygon;
+            windowPolygon.vertices = vertices;
+            windowPolygon.stroke = windowStyle;
+            windowPolygon.fill.enabled = false;
+            const graphics::LineSegment windowLine{vertices.front(), vertices.back(), windowStyle};
+            const auto outline = degenerate
+                ? graphics::rasterizeLine(windowLine.start, windowLine.end)
+                : graphics::rasterizePolygonPath(vertices);
+            const auto windowCoverage = graphics::rasterizeStroke(outline, windowStyle, !degenerate);
+            graphics::LineSegment visible;
+            std::vector<graphics::Point> lineCoverage;
+            if (clipped) {
+                if (!toPixel(clipped->start, visible.start) || !toPixel(clipped->end, visible.end))
+                    throw std::invalid_argument("裁剪结果超出整数坐标范围。");
+                visible.stroke = currentStyle;
+                lineCoverage = graphics::rasterizeStroke(
+                    graphics::rasterizeLine(visible.start, visible.end), visible.stroke);
+            }
+
+            // Finish all validation, rasterization and allocations before writing
+            // any pixels or changing saved object counts. A failed line leaves no frame.
+            if (degenerate) degenerateClipWindows.reserve(degenerateClipWindows.size() + 1);
+            else polygons.reserve(polygons.size() + 1);
+            if (clipped) lines.reserve(lines.size() + 1);
+            if (degenerate) degenerateClipWindows.push_back(windowLine);
+            else polygons.push_back(std::move(windowPolygon));
+            if (clipped) lines.push_back(visible);
+            for (const auto p : windowCoverage) canvas.setPixel(p, windowStyle.color);
+            for (const auto p : lineCoverage) canvas.setPixel(p, currentStyle.color);
+            if (degenerate) {
+                std::cout << "已保存退化裁剪窗口（线段或点），覆盖 " << windowCoverage.size() << " 个像素。\n";
+            } else {
+                std::cout << "已保存第 " << polygons.size() << " 个多边形（裁剪窗口），轮廓覆盖 "
+                          << windowCoverage.size() << " 个像素。\n";
+            }
+            if (clipped) {
+                std::cout << "已保存第 " << lines.size() << " 条线段，线宽 " << currentStyle.width
+                          << "，覆盖 " << lineCoverage.size() << " 个像素。\n";
+            } else {
+                std::cout << algorithm << "：线段完全位于裁剪窗口之外，仅绘制窗口轮廓。\n";
+            }
+            cancelTools();
             return true;
+        } catch (const std::invalid_argument& error) {
+            std::cout << "裁剪绘制无效：" << error.what() << " 本次未保存。\n";
+        } catch (const std::length_error& error) {
+            std::cout << "裁剪绘制超过限制：" << error.what() << " 本次未保存。\n";
         }
-        graphics::LineSegment visible;
-        if (!toPixel(clipped->start, visible.start)
-            || !toPixel(clipped->end, visible.end)) {
-            std::cout << "裁剪结果超出整数坐标范围；本次未保存线段。\n";
-            return false;
-        }
-        visible.stroke = currentStyle;
-        return submitLine(visible);
+        return false;
     };
 
     const auto selectMode = [&](DrawMode selected) {
@@ -430,6 +477,7 @@ int main() {
             lines.clear(); arcs.clear();
             arcsByEndpoints.clear(); arcsThroughThree.clear();
             polygons.clear();
+            degenerateClipWindows.clear();
             canvas.clear();
             cancelTools();
             std::cout << "已清空画布和图形数据。\n";
@@ -755,4 +803,6 @@ int main() {
     std::cout << "退出时共有 " << lines.size() << " 条线段、"
               << arcs.size() + arcsByEndpoints.size() + arcsThroughThree.size()
               << " 条圆弧、" << polygons.size() << " 个多边形。\n";
+    if (!degenerateClipWindows.empty())
+        std::cout << "另有 " << degenerateClipWindows.size() << " 个退化裁剪窗口。\n";
 }

@@ -303,6 +303,52 @@ void testConvexPolygon() {
                        {2, 4}, {8, 4}), "collinear window vertices allowed");
 }
 
+
+void testReviewRegressions() {
+    const double base = 1e9;
+    const auto fraction = graphics::clipLineCohenSutherland(
+        {{base+0.125,base+0.25},{base+0.875,base+0.75}},
+        {base+0.25,base,base+0.75,base+1});
+    expect(fraction && fraction->start.x==base+0.25 && fraction->end.x==base+0.75
+           && std::fabs(fraction->start.y-(base+1.0/3)) < 1e-7
+           && std::fabs(fraction->end.y-(base+2.0/3)) < 1e-7,
+           "large offsets must preserve fractional rectangular intersections");
+    for (const double huge : {1e200, std::numeric_limits<double>::max()}) {
+        expect(sameSegment(graphics::clipLineCohenSutherland(
+                   {{-huge,-huge},{huge,huge}}, {0,0,100,100}), {0,0}, {100,100}),
+               "finite huge diagonal must cross the window without overflow");
+        expect(sameSegment(graphics::clipLineCohenSutherland(
+                   {{huge,huge},{-huge,-huge}}, {0,0,100,100}), {100,100}, {0,0}),
+               "huge diagonal must preserve reversed endpoint order");
+    }
+    for (const double offset : {1e9, -1e9}) {
+        std::vector<PointD> square{{offset,offset},{offset+1,offset},
+                                   {offset+1,offset+1},{offset,offset+1}};
+        for (int winding=0; winding<2; ++winding) {
+            const auto out=graphics::clipLineConvexPolygon(
+                {{offset-1,offset+0.5},{offset+2,offset+0.5}},square);
+            // Absolute/equality checks: a relative tolerance at 1e9 could
+            // accidentally accept a collapsed one-unit segment.
+            expect(out && out->start.x==offset && out->end.x==offset+1
+                       && out->start.y==offset+0.5 && out->end.y==offset+0.5,
+                   "translated unit square must retain area and distinct intersections");
+            std::reverse(square.begin(),square.end());
+        }
+    }
+    rejects<std::invalid_argument>([] {
+        graphics::clipLineConvexPolygon({{0,0},{0,0}},
+            {{0,3},{2,-3},{-3,1},{3,1},{-2,-3}});
+    }, "self-intersecting star must be rejected");
+    rejects<std::invalid_argument>([] {
+        graphics::clipLineConvexPolygon({{1,1},{2,2}},
+            {{0,0},{3,0},{3,3},{0,3},{0,0},{3,0},{3,3},{0,3}});
+    }, "nonadjacent duplicates and multiple windings must be rejected");
+    rejects<std::invalid_argument>([] {
+        graphics::clipLineConvexPolygon({{1,1},{2,2}},
+            {{0,0},{2,0},{1,0},{3,0},{3,3},{0,3}});
+    }, "collinear backtracking must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +356,7 @@ int main() {
     try {
         testCohenSutherland();
         testConvexPolygon();
+        testReviewRegressions();
         std::cout << "测试通过：Cohen-Sutherland 矩形裁剪、Cyrus-Beck 凸多边形裁剪；"
                   << "边界包含、水平/竖直/同点退化、非法输入与不可见区分、"
                   << "绕序一致性与暴力采样核对。\n";

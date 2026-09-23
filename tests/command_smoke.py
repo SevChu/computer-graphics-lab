@@ -85,3 +85,37 @@ for expected in ["填充颜色已设置为 (240, 180, 60)", "已开启多边形�
     assert expected in filled, filled
 assert filled.count("扫描线填充 200 个像素，10 个水平区间") == 2, filled
 print("Scanline fill command integration passed: color, fill toggles, rectangle area and bad input recovery.")
+
+for command in [
+    "clip 100 300 700 300 400 100 400 500",
+    "clip 400 0 400 600 100 300 700 300",
+    "clip 100 300 700 300 400 300 400 300",
+]:
+    out = run(command + "\nq\n")
+    assert "已保存退化裁剪窗口" in out and "线宽 1，覆盖 1 个像素" in out, out
+    assert "退出时共有 1 条线段、0 条圆弧、0 个多边形" in out, out
+    assert "另有 1 个退化裁剪窗口" in out, out
+
+failed_clip = run("w 101\nclip 0 50 45000 50 0 0 45000 100\nq\n")
+assert "裁剪绘制超过限制" in failed_clip, failed_clip
+assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in failed_clip, failed_clip
+assert "已保存" not in failed_clip, failed_clip
+
+clipped = run("\n".join([
+    "clip 50 50 750 550 200 150 600 450",
+    "clip -1e200 -1e200 1e200 1e200 0 0 100 100",
+    "clipc 0 50 100 50 20 20 80 20 80 80 20 80", "q", "",
+]))
+assert "退出时共有 3 条线段、0 条圆弧、3 个多边形" in clipped, clipped
+assert "线宽 1，覆盖 101 个像素" in clipped, clipped
+assert "线宽 1，覆盖 61 个像素" in clipped, clipped
+
+invalid_window = run("clipc 0 0 0 0 0 3 2 -3 -3 1 3 1 -2 -3\nq\n")
+assert "裁剪输入无效" in invalid_window, invalid_window
+assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in invalid_window, invalid_window
+cleared_clip = run("clip 100 300 700 300 400 100 400 500\nc\nq\n")
+assert "另有" not in cleared_clip, cleared_clip
+# INT_MIN must remain a valid integer pixel coordinate after conversion.
+min_coordinate = run("clip -2147483648 0 -2147483648 1 -2147483648 0 -2147483648 1\nq\n")
+assert "退出时共有 1 条线段、0 条圆弧、0 个多边形" in min_coordinate, min_coordinate
+print("Clipping command integration passed: degenerate windows, overflow, convexity, atomic rejection and clear.")

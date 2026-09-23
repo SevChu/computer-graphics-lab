@@ -34,10 +34,12 @@ struct RectD {
 // segment with one boundary and continue. Window boundaries count as
 // inside (endpoints on the border are kept), horizontal/vertical segments
 // and coincident endpoints are handled without division by zero.
+// Uses extended precision internally and validates computed values before output.
 // Returns nullopt when the segment is fully outside.
 // Throws std::invalid_argument for non-finite coordinates or a reversed
 // window (xMin > xMax or yMin > yMax) so illegal input is distinguishable
-// from a fully-invisible result.
+// from a fully-invisible result. Numerical overflow or failure to converge
+// also throws invalid_argument instead of masquerading as invisibility.
 std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect);
 
 // Challenge task: Cyrus-Beck clipping against an arbitrary convex polygon
@@ -47,7 +49,8 @@ std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect);
 // adjacent collinear vertices are allowed, coincident ones are not.
 // Same boundary/visibility semantics as the rectangle variant.
 // Throws std::invalid_argument for non-finite coordinates, fewer than 3
-// vertices, repeated vertices, or a degenerate/non-convex window.
+// vertices, repeated vertices, or a degenerate/non-convex/self-intersecting
+// window. Numerical overflow also throws invalid_argument.
 std::optional<SegmentD> clipLineConvexPolygon(SegmentD segment,
                                               const std::vector<PointD>& window);
 

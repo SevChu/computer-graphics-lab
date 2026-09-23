@@ -1,6 +1,7 @@
 #include "graphics/clip_line.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,7 +18,33 @@ bool finite(PointD point) {
     return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
-int regionCode(PointD point, const RectD& rect) {
+// Keep differences and products in extended precision (80-bit on MinGW).
+// Inputs stay double; narrowing happens only after clipping is complete.
+struct WidePoint { long double x, y; };
+
+long double checked(long double value) {
+    if (!std::isfinite(value)) throw std::invalid_argument("裁剪数值超出计算范围。");
+    return value;
+}
+
+// Compensate the rounding of each product before subtracting. This avoids
+// losing small intersections when both endpoint coordinates have a large offset.
+long double cross(long double ax, long double ay, long double bx, long double by) {
+    const auto p = checked(ax * by), q = checked(bx * ay);
+    return checked((p - q) + (std::fma(ax, by, -p) - std::fma(bx, ay, -q)));
+}
+
+PointD narrow(WidePoint point) {
+    constexpr long double limit = std::numeric_limits<double>::max();
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)
+        || point.x < -limit || point.x > limit || point.y < -limit || point.y > limit)
+        throw std::invalid_argument("裁剪结果超出浮点坐标范围。");
+    PointD result{static_cast<double>(point.x), static_cast<double>(point.y)};
+    if (!finite(result)) throw std::invalid_argument("裁剪结果不是有限坐标。");
+    return result;
+}
+
+int regionCode(WidePoint point, const RectD& rect) {
     int code = 0;
     if (point.x < rect.xMin) code |= kLeft;
     if (point.x > rect.xMax) code |= kRight;
@@ -48,15 +75,15 @@ std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect) {
     }
     validateSegment(segment, "线段");
 
-    PointD a = segment.start;
-    PointD b = segment.end;
+    WidePoint a{segment.start.x, segment.start.y};
+    WidePoint b{segment.end.x, segment.end.y};
     int codeA = regionCode(a, rect);
     int codeB = regionCode(b, rect);
 
-    for (;;) {
+    for (int iteration = 0; iteration < 16; ++iteration) {
         if ((codeA | codeB) == 0) {
             // Both endpoints inside (possibly on the boundary): accept.
-            return SegmentD{a, b};
+            return SegmentD{narrow(a), narrow(b)};
         }
         if ((codeA & codeB) != 0) {
             // Both endpoints share an outside region: reject outright.
@@ -68,21 +95,26 @@ std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect) {
         // in the intersection formula differs from the boundary value, so
         // the divisor is never zero here.
         const int code = codeA != 0 ? codeA : codeB;
-        PointD clipped{};
+        WidePoint clipped{};
+        // Use the line determinant form. Adding a tiny offset to a huge
+        // endpoint can erase the boundary coordinate, especially in reverse.
+        const auto dx = b.x - a.x, dy = b.y - a.y;
+        const auto determinant = cross(a.x, a.y, b.x, b.y);
         if (code & kTop) {
             clipped.y = rect.yMin;
-            clipped.x = a.x + (b.x - a.x) * (rect.yMin - a.y) / (b.y - a.y);
+            clipped.x = (determinant + dx * rect.yMin) / dy;
         } else if (code & kBottom) {
             clipped.y = rect.yMax;
-            clipped.x = a.x + (b.x - a.x) * (rect.yMax - a.y) / (b.y - a.y);
+            clipped.x = (determinant + dx * rect.yMax) / dy;
         } else if (code & kRight) {
             clipped.x = rect.xMax;
-            clipped.y = a.y + (b.y - a.y) * (rect.xMax - a.x) / (b.x - a.x);
+            clipped.y = (dy * rect.xMax - determinant) / dx;
         } else { // kLeft
             clipped.x = rect.xMin;
-            clipped.y = a.y + (b.y - a.y) * (rect.xMin - a.x) / (b.x - a.x);
+            clipped.y = (dy * rect.xMin - determinant) / dx;
         }
 
+        checked(clipped.x); checked(clipped.y);
         if (code == codeA) {
             a = clipped;
             codeA = regionCode(a, rect);
@@ -91,6 +123,7 @@ std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect) {
             codeB = regionCode(b, rect);
         }
     }
+    reject("裁剪交点无法稳定收敛。");
 }
 
 std::optional<SegmentD> clipLineConvexPolygon(SegmentD segment,
@@ -103,70 +136,59 @@ std::optional<SegmentD> clipLineConvexPolygon(SegmentD segment,
     }
     validateSegment(segment, "线段");
 
-    // Signed double area decides the winding order, which decides the
-    // inward normal direction for every edge at once.
-    double doubleArea = 0.0;
+    // Translate to the first vertex before taking cross products. This
+    // preserves small areas at large offsets instead of subtracting x*y terms.
+    const WidePoint origin{window[0].x, window[0].y};
+    std::vector<WidePoint> local;
+    local.reserve(window.size());
     for (std::size_t i = 0; i < window.size(); ++i) {
-        const auto p = window[i];
-        const auto q = window[(i + 1) % window.size()];
-        doubleArea += p.x * q.y - q.x * p.y;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (window[i].x == window[j].x && window[i].y == window[j].y)
+                reject("凸多边形窗口存在重复顶点。");
+        }
+        local.push_back({window[i].x - origin.x, window[i].y - origin.y});
     }
-    if (doubleArea == 0.0) {
-        reject("凸多边形窗口退化（顶点共线或重合）。");
+    long double doubleArea = 0;
+    for (std::size_t i = 0; i < local.size(); ++i) {
+        const auto p = local[i], q = local[(i + 1) % local.size()];
+        doubleArea = checked(doubleArea + checked(p.x * q.y - q.x * p.y));
     }
-    // In this y-downward canvas coordinate system a positive signed area
-    // is the visual clockwise order; the inward normal is (-ey, ex).
-    // A negative signed area flips every normal to (ey, -ex).
-    const bool ccwMath = doubleArea > 0.0;
+    if (doubleArea == 0) reject("凸多边形窗口退化（顶点共线或重合）。");
+    const bool ccwMath = doubleArea > 0;
 
-    // Convexity and repeated-vertex checks. Adjacent collinear edges are
-    // accepted; any sign change in consecutive edge crosses is concave.
-    int turnSign = 0;
-    for (std::size_t i = 0; i < window.size(); ++i) {
-        const auto prev = window[i];
-        const auto curr = window[(i + 1) % window.size()];
-        const auto next = window[(i + 2) % window.size()];
-        const double ex1 = curr.x - prev.x, ey1 = curr.y - prev.y;
-        const double ex2 = next.x - curr.x, ey2 = next.y - curr.y;
-        if (ex1 == 0.0 && ey1 == 0.0) {
-            reject("凸多边形窗口存在相邻重复顶点。");
+    // Every edge must support the entire convex window on its inward side.
+    // Local turn signs alone incorrectly admit stars and multiple windings.
+    for (std::size_t i = 0; i < local.size(); ++i) {
+        const auto a = local[i], b = local[(i + 1) % local.size()];
+        for (const auto p : local) {
+            const auto cross = checked((b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x));
+            if (ccwMath ? cross < 0 : cross > 0)
+                reject("裁剪窗口必须是无自交的凸多边形。");
         }
-        const double cross = ex1 * ey2 - ey1 * ex2;
-        if (cross != 0.0) {
-            const int sign = cross > 0.0 ? 1 : -1;
-            if (turnSign == 0) {
-                turnSign = sign;
-            } else if (sign != turnSign) {
-                reject("裁剪窗口必须是凸多边形。");
-            }
-        }
-    }
-    if (turnSign == 0) {
-        reject("凸多边形窗口退化（顶点共线）。");
     }
 
     // Cyrus-Beck: keep the parameter interval t in [tEnter, tLeave] that
     // satisfies every edge half-plane n . (P(t) - V) >= 0, where the
     // inward normal n makes the polygon interior the non-negative side.
-    double tEnter = 0.0;
-    double tLeave = 1.0;
-    const double dx = segment.end.x - segment.start.x;
-    const double dy = segment.end.y - segment.start.y;
+    long double tEnter = 0.0;
+    long double tLeave = 1.0;
+    const long double dx = static_cast<long double>(segment.end.x) - segment.start.x;
+    const long double dy = static_cast<long double>(segment.end.y) - segment.start.y;
     for (std::size_t i = 0; i < window.size(); ++i) {
-        const auto vertex = window[i];
-        const auto next = window[(i + 1) % window.size()];
-        const double ex = next.x - vertex.x, ey = next.y - vertex.y;
-        const double nx = ccwMath ? -ey : ey;
-        const double ny = ccwMath ? ex : -ex;
-        const double denom = nx * dx + ny * dy;
-        const double numer = nx * (segment.start.x - vertex.x)
-                           + ny * (segment.start.y - vertex.y);
+        const WidePoint vertex{window[i].x, window[i].y};
+        const WidePoint next{window[(i + 1) % window.size()].x, window[(i + 1) % window.size()].y};
+        const long double ex = next.x - vertex.x, ey = next.y - vertex.y;
+        const long double nx = ccwMath ? -ey : ey;
+        const long double ny = ccwMath ? ex : -ex;
+        const long double denom = checked(nx * dx + ny * dy);
+        const long double numer = checked(nx * (segment.start.x - vertex.x)
+                           + ny * (segment.start.y - vertex.y));
         if (denom == 0.0) {
             // Parallel to this edge: inside (numer >= 0) or fully outside.
             if (numer < 0.0) return std::nullopt;
             continue;
         }
-        const double t = -numer / denom;
+        const long double t = checked(-numer / denom);
         if (denom > 0.0) {
             // f goes from negative to non-negative: entering, lower bound.
             if (t > tEnter) tEnter = t;
@@ -177,12 +199,9 @@ std::optional<SegmentD> clipLineConvexPolygon(SegmentD segment,
         if (tEnter > tLeave) return std::nullopt;
     }
 
-    SegmentD result;
-    result.start.x = segment.start.x + tEnter * dx;
-    result.start.y = segment.start.y + tEnter * dy;
-    result.end.x   = segment.start.x + tLeave * dx;
-    result.end.y   = segment.start.y + tLeave * dy;
-    return result;
+    return SegmentD{
+        narrow({segment.start.x + tEnter * dx, segment.start.y + tEnter * dy}),
+        narrow({segment.start.x + tLeave * dx, segment.start.y + tLeave * dy})};
 }
 
 } // namespace graphics
