@@ -36,7 +36,7 @@ invalid = run("\n".join([
     "w 0", "w 102", "w 2 extra", "rgb 256 0 0", "ls dots", "a2 1 2",
     "a2 0 0 30 0 10 1", "a2 10 10 10 10 10 1", "a2 0 0 10 0 10 0",
     "a3 0 0 10 0 20 0", "0 0 100000 0", "m", "400 300 60001 0 0",
-    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m", "m",
+    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m", "m", "m",
     "w 5", "2147483647 0 2147483647 0", "10 10 10 10", "q", "",
 ]))
 for expected in ["输入无效", "两点圆弧无解", "三点圆弧无解", "线段过长",
@@ -85,3 +85,16 @@ for expected in ["填充颜色已设置为 (240, 180, 60)", "已开启多边形�
     assert expected in filled, filled
 assert filled.count("扫描线填充 200 个像素，10 个水平区间") == 2, filled
 print("Scanline fill command integration passed: color, fill toggles, rectangle area and bad input recovery.")
+
+seed_fill = run("\n".join([
+    "fill off", "poly 10 10 30 10 30 30 10 30", "fillrgb 240 180 60",
+    "flood 15 15", "flood 15 15", "flood -1 15", "flood 800 600",
+    "flood 15", "flood 15 15 extra", "fillrgb 10 100 200", "flood 15 15",
+    "c", "flood 0 0", "q", "",
+]))
+assert seed_fill.count("扫描线种子填充已改写 361 个像素") == 2, seed_fill
+assert seed_fill.count("扫描线种子填充已改写 0 个像素") == 3, seed_fill
+assert "扫描线种子填充已改写 480000 个像素" in seed_fill, seed_fill
+assert "flood 需要 x y 两个整数" in seed_fill and "flood 只接受 x y 两个整数" in seed_fill, seed_fill
+assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in seed_fill, seed_fill
+print("Seed fill command integration passed: recolor, no-op, bounds, invalid input and clear.")
