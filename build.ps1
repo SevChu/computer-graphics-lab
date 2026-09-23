@@ -24,8 +24,9 @@ $taskAppSources = @(
     'src\canvas.cpp',
     'src\polygon.cpp',
     'src\scan_convert_polygon.cpp',
-    'src\win32_window.cpp',
-    'src\scanline_fill.cpp'
+    'src\scanline_fill.cpp',
+    'src\clip_line.cpp',
+    'src\win32_window.cpp'
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
 & $taskCompiler.Source @taskCommonFlags '-DUNICODE' '-D_UNICODE' '-D_WIN32_WINNT=0x0601' `
@@ -42,7 +43,7 @@ Write-Host "Built: $taskBuildDir\$OutputName"
 if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
-        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp','src\scanline_fill.cpp')
+        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'scan_convert_polygon_test' = @('src\scan_convert_polygon.cpp', 'src\polygon.cpp', 'src\rasterize_line.cpp')
         'polygon_test'          = @('src\polygon.cpp', 'src\rasterize_line.cpp')
         'rasterize_line_test'    = @('src\rasterize_line.cpp')
@@ -53,7 +54,8 @@ if ($Test) {
         'rasterize_arc_test'     = @('src\rasterize_arc.cpp')
         'rasterize_stroke_test'  = @('src\rasterize_stroke.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp')
         'arc_by_endpoints_test'  = @('src\arc_by_endpoints.cpp')
-         'scanline_fill_test' = @('src\scanline_fill.cpp', 'src\canvas.cpp')
+        'scanline_fill_test' = @('src\scanline_fill.cpp', 'src\canvas.cpp')
+        'clip_line_test'         = @('src\clip_line.cpp')
     }
     foreach ($taskTestName in $taskTestSources.Keys) {
         $taskSources = @((Join-Path $PSScriptRoot "tests\$taskTestName.cpp"))

@@ -205,6 +205,34 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     clear();
     expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(),
                       [](auto c) { return c == 0xFFFFFF; }), "clear removes seed fill");
+
+    cb.onInput("w 1"); cb.onInput("ls solid"); cb.onInput("rgb 200 30 40");
+    cb.onInput("clip 100 300 700 300 400 100 400 500");
+    expect(pixel(400,300)==0xC81E28 && pixel(399,300)==0xFFFFFF
+           && pixel(401,300)==0xFFFFFF, "zero-width window must keep the one-pixel intersection");
+    clear();
+    cb.onInput("clip 100 300 700 300 400 300 400 300");
+    expect(pixel(400,300)==0xC81E28, "point window must keep the touching point");
+    clear();
+    cb.onInput("clip 400 0 400 600 100 300 700 300");
+    expect(pixel(400,300)==0xC81E28 && pixel(400,299)==0xFFFFFF
+           && pixel(400,301)==0xFFFFFF, "zero-height window must keep its intersection");
+    clear();
+    const auto beforeClipRejected = canvas.pixels();
+    cb.onInput("w 101");
+    cb.onInput("clip 0 50 45000 50 0 0 45000 100");
+    expect(canvas.pixels()==beforeClipRejected,
+           "failed wide clipped line must not leave a partially saved window");
+    cb.onInput("w 1");
+    cb.onInput("clip -1e200 -1e200 1e200 1e200 0 0 100 100");
+    expect(pixel(0,0)==0xC81E28 && pixel(50,50)==0xC81E28 && pixel(100,100)==0xC81E28,
+           "huge finite diagonal must reach the canvas through clipping");
+    clear();
+    cb.onInput("clipc 0 50 100 50 20 20 80 20 80 80 20 80");
+    expect(pixel(20,50)==0xC81E28 && pixel(80,50)==0xC81E28
+           && pixel(19,50)==0xFFFFFF && pixel(81,50)==0xFFFFFF,
+           "convex clipping command must draw only the visible segment");
+    clear();
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }

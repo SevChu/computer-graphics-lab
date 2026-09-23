@@ -56,7 +56,7 @@ g++ --version
 
 第一次先确认：
 
-- 十一组C++测试通过；有Python时再运行 `python tests/command_smoke.py`。
+- 在 integration/lab2 上十三组C++测试通过；有Python时再运行 `python tests/command_smoke.py`。
 - 控制台输入 `100 100 700 400`，窗口中出现线段。
 - 鼠标左键点击两次可以画线，右键或 Esc 可以取消未完成选点。
 - `c` 清空；`q` 或关闭画布窗口退出。
@@ -81,10 +81,10 @@ git switch integration/lab2
 git pull --ff-only
 ```
 
-实验一的 `feature/arc` 与 `feature/arc-stroke` 已合并并删除分支引用，提交历史仍完整保留在 `main` 和 `integration/lab1`。第一题初始版可由提交 `033dc3b` 找回，无需为名称对称补建分支。后续功能从最新 integration/lab2 创建新分支，例如实验二裁剪：
+实验一的 `feature/arc`、`feature/arc-stroke` 以及指向旧提交的 `feature/fill` 已确认包含于实验一，并删除分支引用，提交历史仍完整保留在 `main` 和 `integration/lab1`。第一题初始版可由提交 `033dc3b` 找回，无需为名称对称补建分支。后续功能从最新 integration/lab2 创建新分支，例如后续扩展：
 
 ```powershell
-git switch -c feature/lab2-clipping
+git switch -c feature/lab2-extension
 ```
 
 其他功能使用各自的新分支名。分支已存在时，使用 `git switch 分支名`，不要重复创建。
