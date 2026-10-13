@@ -1,4 +1,4 @@
-"""Optional visual/mouse smoke check of the combined Windows application.
+"""Optional visual/mouse smoke check of the combined application.
 
 python tests/window_smoke.py --mouse --exe build/graphics_lab.exe
 Inspect the preset figure. With --mouse, add one line, one center-angle arc,
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument("--mouse", action="store_true")
-parser.add_argument("--exe", type=Path, default=root / "build/graphics_lab.exe")
+parser.add_argument("--exe", type=Path, default=root / "build" / ("graphics_lab.exe" if sys.platform == "win32" else "graphics_lab"))
 args = parser.parse_args()
 log_path = root / "build/window_smoke.log"
 commands = [
@@ -26,7 +26,7 @@ commands = [
 with log_path.open("w", encoding="utf-8") as log:
     process = subprocess.Popen(
         [str(args.exe.resolve())], stdin=subprocess.PIPE, stdout=log, stderr=log,
-        text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
+        text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         process.stdin.write("\n".join(commands) + "\n")

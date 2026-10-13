@@ -4,7 +4,7 @@
 #include <windows.h>
 #include <windowsx.h>
 
-#include "win32_window.hpp"
+#include "canvas_window.hpp"
 
 #include <atomic>
 #include <deque>

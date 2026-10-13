@@ -1,6 +1,6 @@
 # 计算机图形学实验
 
-基于 C++17 与 Win32 的二维图形学实验程序。项目使用统一的交互框架，实现基本图元光栅化、描边属性控制、多边形扫描转换、连通区域填充及线段裁剪。几何算法与窗口系统解耦，算法结果通过独立的 RGB 像素缓冲显示。
+基于 C++17、Win32 / macOS Cocoa 的二维图形学实验程序。项目使用统一的交互框架，实现基本图元光栅化、描边属性控制、多边形扫描转换、连通区域填充及线段裁剪。几何算法与窗口系统解耦，算法结果通过独立的 RGB 像素缓冲显示。
 
 ## 功能范围
 
@@ -19,7 +19,7 @@
 
 ## 构建与运行
 
-### 环境要求
+### Windows
 
 - Windows，使用 Win32 窗口与 GDI 显示像素缓冲。
 - PowerShell。
@@ -38,6 +38,58 @@
 ```powershell
 .\build.ps1 -Test -OutputName graphics_lab_check.exe
 ```
+
+### macOS（Apple Silicon / Intel）
+
+安装 Xcode 或 Command Line Tools（`xcode-select --install`），然后在终端进入仓库：
+
+```bash
+./build.sh --test
+./build/graphics_lab
+```
+
+只需系统的 Apple Clang 和 Cocoa，无需 Homebrew 或其他图形库。`--test` 编译并运行原有十三组 C++ 测试；省略时仅构建程序。窗口保持 800 × 600 的逻辑画布及左侧 200 点宽工具面板，Retina 屏幕按逻辑点映射鼠标位置，像素显示不做平滑插值。
+
+使用命令行构建时，请从终端启动，以便输入原有命令。鼠标、Esc、Return、Delete（对应 Windows Backspace）、Tab 和方向键的用法与 Windows 相同；Command-Q 也可退出。关闭窗口、输入 `q` 或标准输入结束都会正常退出并打印统计。
+
+可选集成检查（需要登录到 macOS 图形桌面）：
+
+```bash
+python3 tests/command_smoke.py
+python3 tests/window_smoke.py --mouse
+```
+
+2026-10-13 已在 Apple Silicon、macOS 27.0.1、Apple Clang 21 上通过十三组 C++ 测试、全部命令集成测试（含超长行恢复、CRLF、EOF 和退出），并完成原生窗口鼠标验收：直线、两种圆弧、取消、多边形撤回与闭合、区域填充及保持输入管道打开时关闭窗口。Windows 原构建入口保留，本次未在 Windows 或 Intel Mac 上实机复测。
+
+### 使用 Xcode
+
+用完整的 Xcode 打开仓库根目录的 `GraphicsLab.xcodeproj`，顶部选择 **GraphicsLab → My Mac**。
+
+- **⌘B**：构建；**⌘R**：启动画布并调试；**⌘U**：运行十三项 XCTest（分别执行原有 C++ 测试程序）。
+- **⇧⌘Y**：显示底部调试区；**⇧⌘C**：聚焦控制台。在程序运行期间，输入原有命令并按 Return。若停在断点处，先继续运行，再输入绘图命令。
+- 画布继续支持鼠标、Esc、Return、Delete 和 Tab。控制台输入 `q` 或关闭画布可正常退出并显示对象统计。
+
+项目直接引用 `src/`、`include/` 和 `tests/` 中的现有文件，修改与保存会反映到同一份仓库源码。`GraphicsCore` 是共享算法静态库，`GraphicsLab` 是带 Cocoa 窗口的命令行目标，以保留控制台输入；`GraphicsLabTests` 将原有十三个 C++ 测试接入 Xcode Test 导航器。`win32_window.cpp` 保留在导航器中，但不参与 macOS 编译。原有 `build.sh` 和 `build.ps1` 仍可独立使用。
+
+不需要额外安装图形库或配置付费开发者账号。XCTest 目标要求 macOS 14 或更高版本，应用目标最低部署版本为 macOS 12；目前实机验证环境为 Apple Silicon、macOS 27.0.1、Xcode 27.0。
+
+命令行复现 Xcode 构建与测试（产物统一放入已忽略的 `build/`）：
+
+```bash
+xcodebuild -project GraphicsLab.xcodeproj -scheme GraphicsLab \
+  -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath build/XcodeDerivedData test
+
+xcodebuild -project GraphicsLab.xcodeproj -scheme GraphicsLab \
+  -configuration Release -destination 'platform=macOS' \
+  -derivedDataPath build/XcodeDerivedData build
+
+python3 tests/command_smoke.py build/XcodeDerivedData/Build/Products/Release/graphics_lab
+```
+
+2026-10-13 验证结果：Xcode Debug / Release 构建成功；XCTest 十三项全部通过；Release 产物通过全部命令集成测试；已在 Xcode 中用 ⌘R 启动，通过调试控制台执行直线、多边形命令，并输入 `q` 正常退出（退出码 0）。
+
+手动验收：运行后在控制台输入 `100 100 700 400`，确认显示线段；输入 `poly 100 100 300 100 300 250 100 250`，确认出现填充矩形；用鼠标工具选点，按 Esc 取消；最后输入 `q`，确认正常退出。
 
 ## 交互与命令
 
@@ -181,16 +233,16 @@ clipc 100 300 700 300 400 100 700 500 100 500
 | 像素缓冲 | `canvas.*` | RGB 像素存储、单像素访问与水平区间写入 |
 | 交互状态 | `line_tool.hpp`、`arc_tool.*`、`arc3_tool.hpp`、`polygon_tool.hpp` | 设备无关的选点状态管理 |
 | 应用协调 | `src/main.cpp` | 命令解析、工具切换、图形提交与绘制调度 |
-| 窗口适配 | `src/win32_window.*` | 输入事件分发、工具面板及像素缓冲显示 |
+| 窗口适配 | `src/canvas_window.hpp`、`src/win32_window.cpp`、`src/macos_window.mm` | 输入事件分发、工具面板及像素缓冲显示 |
 
-几何、光栅化、填充、裁剪和像素缓冲模块不依赖 Win32。控制台读取在工作线程中执行，绘图和应用状态修改统一在窗口线程中执行。窗口层通过 `WindowCallbacks` 与应用层交互，工具列表由 `ToolOption` 描述。
+几何、光栅化、填充、裁剪和像素缓冲模块不依赖 Win32。Windows 在工作线程读取控制台；macOS 在主线程定时检查可读输入，避免关闭窗口后残留阻塞线程。绘图和应用状态修改统一在窗口线程中执行。窗口层通过 `WindowCallbacks` 与应用层交互，工具列表由 `ToolOption` 描述。
 
 ## 数据范围与资源限制
 
 | 项目 | 限制或约定 |
 | --- | --- |
 | 整数像素坐标 | 有符号 32 位整数，范围为 −2147483648～2147483647 |
-| 裁剪输入 | 有限浮点坐标；使用扩展精度计算，输出舍入后检查整数范围 |
+| 裁剪输入 | 有限浮点坐标；可用时使用扩展精度；矩形求交对极大数使用二进制缩放以兼容 Apple Silicon，输出舍入后检查整数范围 |
 | 多边形顶点数 | 最多 128 个 |
 | 直线中心像素数 | 最多 100000 个 |
 | 多边形轮廓像素数 | 最多 100000 个 |
@@ -201,7 +253,7 @@ clipc 100 300 700 300 400 100 700 500 100 500
 
 负坐标与画布外坐标可参与几何运算，画布仅写入有效范围内的像素。像素缓冲的边界检查与几何裁剪分别处理。非法几何、数值溢出及资源超限按对应接口约定拒绝。
 
-离散描边存在约一个像素的宽度误差；偶数宽度的半像素舍入采用较大坐标。窗口使用系统 DPI 感知，跨显示器不同缩放比例的适配尚未完善。
+离散描边存在约一个像素的宽度误差；偶数宽度的半像素舍入采用较大坐标。Windows 窗口使用系统 DPI 感知，跨显示器不同缩放比例的适配尚未完善；macOS 使用 Cocoa 逻辑点坐标。
 
 ## 测试与验收
 

@@ -1,5 +1,6 @@
 #include "graphics/clip_line.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -18,8 +19,9 @@ bool finite(PointD point) {
     return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
-// Keep differences and products in extended precision (80-bit on MinGW).
-// Inputs stay double; narrowing happens only after clipping is complete.
+// Use extended precision where available (80-bit on MinGW / Intel macOS).
+// Apple Silicon long double has the same range as double, so large rectangle
+// intersections also use exact power-of-two scaling below.
 struct WidePoint { long double x, y; };
 
 long double checked(long double value) {
@@ -98,20 +100,35 @@ std::optional<SegmentD> clipLineCohenSutherland(SegmentD segment, RectD rect) {
         WidePoint clipped{};
         // Use the line determinant form. Adding a tiny offset to a huge
         // endpoint can erase the boundary coordinate, especially in reverse.
-        const auto dx = b.x - a.x, dy = b.y - a.y;
-        const auto determinant = cross(a.x, a.y, b.x, b.y);
+        const auto magnitude = std::max({std::fabs(a.x), std::fabs(a.y),
+            std::fabs(b.x), std::fabs(b.y), std::fabs(static_cast<long double>(rect.xMin)),
+            std::fabs(static_cast<long double>(rect.xMax)),
+            std::fabs(static_cast<long double>(rect.yMin)),
+            std::fabs(static_cast<long double>(rect.yMax))});
+        const int shift = magnitude == 0 ? 0 : std::max(0, std::ilogb(magnitude)
+            - (std::numeric_limits<long double>::max_exponent / 2 - 4));
+        const WidePoint scaledA{std::scalbn(a.x, -shift), std::scalbn(a.y, -shift)};
+        const WidePoint scaledB{std::scalbn(b.x, -shift), std::scalbn(b.y, -shift)};
+        const auto dx = scaledB.x - scaledA.x, dy = scaledB.y - scaledA.y;
+        const auto determinant = cross(scaledA.x, scaledA.y, scaledB.x, scaledB.y);
+        const auto atY = [&](long double y) {
+            return std::scalbn((determinant + dx * std::scalbn(y, -shift)) / dy, shift);
+        };
+        const auto atX = [&](long double x) {
+            return std::scalbn((dy * std::scalbn(x, -shift) - determinant) / dx, shift);
+        };
         if (code & kTop) {
             clipped.y = rect.yMin;
-            clipped.x = (determinant + dx * rect.yMin) / dy;
+            clipped.x = atY(rect.yMin);
         } else if (code & kBottom) {
             clipped.y = rect.yMax;
-            clipped.x = (determinant + dx * rect.yMax) / dy;
+            clipped.x = atY(rect.yMax);
         } else if (code & kRight) {
             clipped.x = rect.xMax;
-            clipped.y = (dy * rect.xMax - determinant) / dx;
+            clipped.y = atX(rect.xMax);
         } else { // kLeft
             clipped.x = rect.xMin;
-            clipped.y = (dy * rect.xMin - determinant) / dx;
+            clipped.y = atX(rect.xMin);
         }
 
         checked(clipped.x); checked(clipped.y);

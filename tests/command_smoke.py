@@ -1,4 +1,4 @@
-"""Run documented stdin commands through the real Windows application.
+"""Run documented stdin commands through the real application.
 
 Requires only Python's standard library. No desktop automation is performed.
 Usage: python tests/command_smoke.py [build/graphics_lab.exe]
@@ -8,13 +8,13 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parents[1]
-exe = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / "build/graphics_lab.exe"
+exe = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / "build" / ("graphics_lab.exe" if sys.platform == "win32" else "graphics_lab")
 
 
 def run(data):
     result = subprocess.run(
         [str(exe)], input=data, capture_output=True, text=True, encoding="utf-8",
-        creationflags=subprocess.CREATE_NO_WINDOW, timeout=20, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=20, check=True,
     )
     assert "程序运行失败" not in result.stdout + result.stderr, result
     return result.stdout
@@ -152,3 +152,9 @@ outside_convex = run(f"clipc 0 0 50 0 {hexagon}\nq\n")
 assert "线段完全位于裁剪窗口之外" in outside_convex, outside_convex
 assert "退出时共有 0 条线段、0 条圆弧、1 个多边形" in outside_convex, outside_convex
 print("Challenge integration passed: triangle, hexagon, reversed winding, vertex/edge contact and outside.")
+
+# Both window adapters must preserve the same bounded stdin line protocol.
+assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in run("")
+assert "退出时共有 1 条线段、0 条圆弧" in run("x" * 5000 + "\r\n20 20 80 40\r\nq\r\n")
+assert "退出时共有 0 条线段、0 条圆弧" in run("q\n20 20 80 40\n")
+print("Input lifecycle passed: empty EOF, oversized-line recovery, CRLF and immediate quit.")

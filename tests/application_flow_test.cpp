@@ -1,6 +1,6 @@
 // Run the real application callbacks against an in-memory window adapter.
 // This tests input -> geometry -> styles -> canvas, not Win32 event delivery.
-#include "../src/win32_window.hpp"
+#include "../src/canvas_window.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>

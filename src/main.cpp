@@ -13,7 +13,7 @@
 #include "interaction/arc3_tool.hpp"
 #include "interaction/polygon_tool.hpp"
 #include "console_encoding.hpp"
-#include "win32_window.hpp"
+#include "canvas_window.hpp"
 #include "graphics/scanline_fill.hpp"
 
 #include <algorithm>

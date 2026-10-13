@@ -23,7 +23,7 @@ git remote set-head origin -a
 ## 首次准备
 
 - GitHub账号：接受仓库拥有者发送的协作者邀请，私有仓库链接本身不能代替邀请。
-- Windows环境：当前图形窗口使用 Win32；建议使用 Windows 10/11。算法和画布代码独立于窗口。
+- Windows 环境：图形窗口使用 Win32，建议 Windows 10/11；macOS 使用原生 Cocoa。算法和画布代码独立于窗口。
 - Git：用于获取和同步源码。
 - MinGW-w64 的 `g++`：需要支持 C++17，当前验证版本为8.1.0；确保其 `bin` 目录在 PATH 中。
 - PowerShell：用于执行 `build.ps1`。
@@ -31,6 +31,8 @@ git remote set-head origin -a
 只安装 Visual Studio 的 MSVC 编译器，不会自动提供 `g++`；当前构建脚本不能直接用 `cl` 替换。如果同学只有 MSVC，先在组内说明，再共同增加适配脚本，不必改动图形算法。
 
 Python 仅用于可选的窗口集成检查，不是程序编译运行的依赖。
+
+macOS 使用 Xcode / Command Line Tools 自带的 Apple Clang，在终端执行 `./build.sh --test` 后运行 `./build/graphics_lab`，无需安装 MinGW 或 PowerShell。详见 README 的 macOS 构建说明。
 
 ## 第一次获取与验证
 
