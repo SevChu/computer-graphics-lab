@@ -1,5 +1,8 @@
 # 计算机图形学实验
 
+![macOS](https://img.shields.io/badge/macOS-000000?style=flat&logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat)
+
 基于 C++17、Win32 / macOS Cocoa 的二维图形学实验程序。项目使用统一的交互框架，实现基本图元光栅化、描边属性控制、多边形扫描转换、连通区域填充及线段裁剪。几何算法与窗口系统解耦，算法结果通过独立的 RGB 像素缓冲显示。
 
 ## 功能范围
@@ -60,36 +63,6 @@ python3 tests/window_smoke.py --mouse
 ```
 
 2026-10-13 已在 Apple Silicon、macOS 27.0.1、Apple Clang 21 上通过十三组 C++ 测试、全部命令集成测试（含超长行恢复、CRLF、EOF 和退出），并完成原生窗口鼠标验收：直线、两种圆弧、取消、多边形撤回与闭合、区域填充及保持输入管道打开时关闭窗口。Windows 原构建入口保留，本次未在 Windows 或 Intel Mac 上实机复测。
-
-### 使用 Xcode
-
-用完整的 Xcode 打开仓库根目录的 `GraphicsLab.xcodeproj`，顶部选择 **GraphicsLab → My Mac**。
-
-- **⌘B**：构建；**⌘R**：启动画布并调试；**⌘U**：运行十三项 XCTest（分别执行原有 C++ 测试程序）。
-- **⇧⌘Y**：显示底部调试区；**⇧⌘C**：聚焦控制台。在程序运行期间，输入原有命令并按 Return。若停在断点处，先继续运行，再输入绘图命令。
-- 画布继续支持鼠标、Esc、Return、Delete 和 Tab。控制台输入 `q` 或关闭画布可正常退出并显示对象统计。
-
-项目直接引用 `src/`、`include/` 和 `tests/` 中的现有文件，修改与保存会反映到同一份仓库源码。`GraphicsCore` 是共享算法静态库，`GraphicsLab` 是带 Cocoa 窗口的命令行目标，以保留控制台输入；`GraphicsLabTests` 将原有十三个 C++ 测试接入 Xcode Test 导航器。`win32_window.cpp` 保留在导航器中，但不参与 macOS 编译。原有 `build.sh` 和 `build.ps1` 仍可独立使用。
-
-不需要额外安装图形库或配置付费开发者账号。XCTest 目标要求 macOS 14 或更高版本，应用目标最低部署版本为 macOS 12；目前实机验证环境为 Apple Silicon、macOS 27.0.1、Xcode 27.0。
-
-命令行复现 Xcode 构建与测试（产物统一放入已忽略的 `build/`）：
-
-```bash
-xcodebuild -project GraphicsLab.xcodeproj -scheme GraphicsLab \
-  -configuration Debug -destination 'platform=macOS' \
-  -derivedDataPath build/XcodeDerivedData test
-
-xcodebuild -project GraphicsLab.xcodeproj -scheme GraphicsLab \
-  -configuration Release -destination 'platform=macOS' \
-  -derivedDataPath build/XcodeDerivedData build
-
-python3 tests/command_smoke.py build/XcodeDerivedData/Build/Products/Release/graphics_lab
-```
-
-2026-10-13 验证结果：Xcode Debug / Release 构建成功；XCTest 十三项全部通过；Release 产物通过全部命令集成测试；已在 Xcode 中用 ⌘R 启动，通过调试控制台执行直线、多边形命令，并输入 `q` 正常退出（退出码 0）。
-
-手动验收：运行后在控制台输入 `100 100 700 400`，确认显示线段；输入 `poly 100 100 300 100 300 250 100 250`，确认出现填充矩形；用鼠标工具选点，按 Esc 取消；最后输入 `q`，确认正常退出。
 
 ## 交互与命令
 
