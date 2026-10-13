@@ -30,11 +30,31 @@ struct ToolOption {
     std::wstring instruction;
 };
 
+struct DocumentMenuState {
+    bool dirty = false, canUndo = false, canRedo = false;
+    std::string path, undoLabel, redoLabel;
+    graphics::StrokeStyle stroke{};
+    graphics::Color fillColor{};
+    bool mixedColor = false, mixedWidth = false, mixedLineStyle = false, mixedFill = false;
+};
+
 // The window reports input; the application decides what that input means.
 // All callbacks execute on the window thread.
 struct WindowCallbacks {
     InputHandler onInput;
+    std::function<DocumentMenuState()> documentState;
+    std::function<void()> onNewDocument, onUndoEdit, onRedoEdit;
+    std::function<void(const std::string&)> onOpenDocument, onSaveDocument;
+    std::function<void(graphics::Color)> onStrokeColor, onFillColor;
+    std::function<void(int)> onStrokeWidth;
+    std::function<void(graphics::LineStyle)> onLineStyle;
     std::function<void(graphics::Point)> onCanvasClick;
+    // Shift state for selection; falls back to onCanvasClick when absent.
+    std::function<void(graphics::Point, bool)> onCanvasModifiedClick;
+    // Return true to consume the second click without adding a duplicate vertex.
+    std::function<bool(graphics::Point)> onCanvasDoubleClick;
+    std::function<void(std::optional<graphics::Point>)> onCanvasMove;
+    std::function<void(graphics::Point)> onCanvasRelease;
     std::function<void()> onCancel;
     std::function<std::wstring()> title;
     std::vector<ToolOption> tools;

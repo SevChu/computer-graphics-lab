@@ -5,10 +5,12 @@
 #include <windowsx.h>
 
 #include "canvas_window.hpp"
+#include "win32_document_ui.hpp"
 
 #include <atomic>
 #include <deque>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -39,6 +41,7 @@ struct WindowState {
     HWND window = nullptr;
     HWND toolList = nullptr;
     HFONT font = nullptr;
+    std::unique_ptr<Win32DocumentUi> documentUi;
     std::atomic<bool> stopping{false};
     SRWLOCK inputLock = SRWLOCK_INIT;
     std::deque<std::string> input;
@@ -99,8 +102,12 @@ DWORD WINAPI readConsoleLines(void* parameter) {
 }
 
 void refreshWindow(WindowState& state) {
+    // Accelerator dispatch also respects disabled menu items: update after each
+    // edit, not only when the user opens a menu.
+    if (state.documentUi) state.documentUi->refreshMenus();
     if (state.callbacks.title) {
-        const auto title = state.callbacks.title();
+        const auto toolTitle = state.callbacks.title();
+        const auto title = state.documentUi ? state.documentUi->title(toolTitle) : toolTitle;
         SetWindowTextW(state.window, title.c_str());
     }
     if (state.toolList && state.callbacks.selectedTool) {
@@ -148,6 +155,40 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     if (!state) return DefWindowProcW(window, message, wParam, lParam);
 
     switch (message) {
+    case WM_INITMENUPOPUP:
+        if (HIWORD(lParam)) return DefWindowProcW(window, message, wParam, lParam);
+        try {
+            if (state->documentUi) state->documentUi->refreshMenus();
+        } catch (...) {
+            state->windowError = std::current_exception(); DestroyWindow(window);
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        try {
+            const auto point = canvasPointFromClient({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)},
+                                                    state->canvas.width(), state->canvas.height());
+            if (state->callbacks.onCanvasMove) state->callbacks.onCanvasMove(point);
+            TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window, 0};
+            TrackMouseEvent(&tracking);
+            refreshWindow(*state);
+        } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
+        return 0;
+    case WM_MOUSELEAVE:
+        try {
+            if (state->callbacks.onCanvasMove) state->callbacks.onCanvasMove(std::nullopt);
+            refreshWindow(*state);
+        } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
+        return 0;
+    case WM_LBUTTONUP:
+        ReleaseCapture();
+        try {
+            const auto point = canvasPointFromClient({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)},
+                                                    state->canvas.width(), state->canvas.height());
+            if (point && state->callbacks.onCanvasRelease) state->callbacks.onCanvasRelease(*point);
+            refreshWindow(*state);
+        } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
+        return 0;
+    case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN:
         try {
             const int x = GET_X_LPARAM(lParam);
@@ -155,7 +196,14 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             const auto point = canvasPointFromClient({x, y}, state->canvas.width(), state->canvas.height());
             if (point && state->callbacks.onCanvasClick) {
                 SetFocus(window);
-                state->callbacks.onCanvasClick(*point);
+                SetCapture(window);
+                const bool handled = message == WM_LBUTTONDBLCLK && state->callbacks.onCanvasDoubleClick
+                    && state->callbacks.onCanvasDoubleClick(*point);
+                if (!handled) {
+                    if (state->callbacks.onCanvasModifiedClick)
+                        state->callbacks.onCanvasModifiedClick(*point, (wParam & MK_SHIFT) != 0);
+                    else state->callbacks.onCanvasClick(*point);
+                }
             }
             refreshWindow(*state);
         } catch (...) {
@@ -164,6 +212,14 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         }
         return 0;
     case WM_COMMAND:
+        try {
+            if (lParam == 0 && state->documentUi && state->documentUi->handleCommand(LOWORD(wParam))) {
+                if (IsWindow(window)) refreshWindow(*state);
+                return 0;
+            }
+        } catch (...) {
+            state->windowError = std::current_exception(); DestroyWindow(window); return 0;
+        }
         if (LOWORD(wParam) == kToolListId && HIWORD(wParam) == LBN_SELCHANGE) {
             try {
                 const auto index = SendMessageW(state->toolList, LB_GETCURSEL, 0, 0);
@@ -205,6 +261,9 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         }
         return 0;
     case kInputReady:
+        // Native dialogs dispatch window messages in a nested loop. Leave the
+        // console queue intact; the UI adapter posts a wake-up after dismissal.
+        if (state->documentUi && state->documentUi->busy()) return 0;
         try {
             processInput(*state);
         } catch (...) {
@@ -262,7 +321,10 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_ERASEBKGND:
         return 1;
     case WM_CLOSE:
-        DestroyWindow(window);
+        try {
+            if (!state->documentUi || state->documentUi->requestClose()) DestroyWindow(window);
+            else refreshWindow(*state); // A cancelled close may still have saved a file.
+        } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
         return 0;
     case WM_DESTROY:
         state->stopping.store(true);
@@ -279,6 +341,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     SetProcessDPIAware();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW windowClass{};
+    windowClass.style = CS_DBLCLKS;
     windowClass.lpfnWndProc = windowProcedure;
     windowClass.hInstance = instance;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -303,6 +366,14 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     }
 
     try {
+        state.documentUi = std::make_unique<Win32DocumentUi>(state.window, state.callbacks, kInputReady);
+        state.documentUi->refreshMenus();
+        // Preserve the full logical canvas after adding the native menu bar.
+        RECT withMenu{0, 0, canvas.width() + kSidebarWidth, canvas.height()};
+        if (!AdjustWindowRectEx(&withMenu, style, TRUE, 0) ||
+            !SetWindowPos(state.window, nullptr, 0, 0, withMenu.right-withMenu.left,
+                          withMenu.bottom-withMenu.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            throw std::runtime_error("无法设置菜单栏窗口尺寸。");
         state.font = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
@@ -341,6 +412,9 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     MSG message{};
     BOOL result;
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        // Translate before the sidebar/drawing shortcuts, including when the
+        // tool list owns focus. Native modal dialogs keep their own key handling.
+        if (state.documentUi && state.documentUi->translate(message)) continue;
         // Drawing actions also work while the sidebar owns keyboard focus.
         if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE
             || message.wParam == VK_RETURN || message.wParam == VK_BACK)) {

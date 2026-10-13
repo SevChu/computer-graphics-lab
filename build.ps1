@@ -16,6 +16,8 @@ $taskCommonFlags = @('-std=c++17', '-Wall', '-Wextra', '-Wpedantic', '-g',
 
 $taskAppSources = @(
     'src\main.cpp',
+    'src\scene.cpp',
+    'src\document.cpp',
     'src\rasterize_line.cpp',
     'src\rasterize_arc.cpp',
     'src\rasterize_stroke.cpp',
@@ -27,11 +29,12 @@ $taskAppSources = @(
     'src\scanline_fill.cpp',
     'src\clip_line.cpp',
     'src\win32_window.cpp'
+    'src\win32_document_ui.cpp'
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
 & $taskCompiler.Source @taskCommonFlags '-DUNICODE' '-D_UNICODE' '-D_WIN32_WINNT=0x0601' `
     $taskAppSources `
-    '-luser32' '-lgdi32' `
+    '-luser32' '-lgdi32' '-lcomdlg32' '-lstdc++fs' `
     '-o' (Join-Path $taskBuildDir $OutputName)
 
 if ($LASTEXITCODE -ne 0) {
@@ -43,7 +46,9 @@ Write-Host "Built: $taskBuildDir\$OutputName"
 if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
-        'application_flow_test' = @('src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
+        'application_flow_test' = @('src\document.cpp', 'src\scene.cpp', 'src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
+        'scene_test' = @('src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
+        'document_test' = @('src\document.cpp', 'src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'scan_convert_polygon_test' = @('src\scan_convert_polygon.cpp', 'src\polygon.cpp', 'src\rasterize_line.cpp')
         'polygon_test'          = @('src\polygon.cpp', 'src\rasterize_line.cpp')
         'rasterize_line_test'    = @('src\rasterize_line.cpp')
@@ -60,7 +65,7 @@ if ($Test) {
     foreach ($taskTestName in $taskTestSources.Keys) {
         $taskSources = @((Join-Path $PSScriptRoot "tests\$taskTestName.cpp"))
         $taskSources += $taskTestSources[$taskTestName] | ForEach-Object { Join-Path $PSScriptRoot $_ }
-        & $taskCompiler.Source @taskCommonFlags $taskSources `
+        & $taskCompiler.Source @taskCommonFlags $taskSources '-lstdc++fs' `
             '-o' (Join-Path $taskBuildDir "$taskTestName.exe")
         if ($LASTEXITCODE -ne 0) {
             throw "Test build failed for $taskTestName with exit code $LASTEXITCODE."

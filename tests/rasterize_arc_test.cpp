@@ -179,6 +179,8 @@ void testArcBoundaryRegressions() {
 } // namespace
 
 int main() {
+    const auto tiny = graphics::rasterizeArc({100,100}, 1, std::atan2(1.0,1.0), std::atan2(2.0,1.0));
+    expect(!tiny.empty(), "valid subpixel sweep must still display a pixel");
     testZeroRadius();
     testNegativeRadius();
     testQuarterCircle();

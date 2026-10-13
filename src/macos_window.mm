@@ -1,9 +1,9 @@
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "canvas_window.hpp"
 
 #include <cerrno>
-#include <cmath>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -33,13 +33,21 @@ struct WindowState {
 @end
 
 @interface GraphicsController : NSObject <NSWindowDelegate, NSApplicationDelegate,
-                                          NSTableViewDataSource, NSTableViewDelegate>
+                                          NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation>
 @property(nonatomic, assign) WindowState* state;
 @property(nonatomic, strong) NSWindow* window;
 @property(nonatomic, strong) GraphicsView* canvasView;
 @property(nonatomic, strong) NSTableView* toolList;
 @property(nonatomic, strong) NSTextField* instructions;
+@property(nonatomic, strong) NSAlert* styleAlert;
+@property(nonatomic, strong) NSArray<NSTextField*>* styleFields;
+@property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width
 - (void)refresh;
+- (void)installMenus;
+- (void)presentStyleAlert:(NSAlert*)alert fields:(NSArray<NSTextField*>*)fields kind:(NSInteger)kind;
+- (void)applyStyleInput:(id)sender;
+- (void)confirmDiscardWithCompletion:(void (^)(BOOL))completion;
+- (void)writeDocumentChoosingPath:(BOOL)saveAs completion:(void (^)(BOOL))completion;
 - (void)tick:(NSTimer*)timer;
 - (void)fail;
 - (void)cancel;
@@ -54,7 +62,7 @@ struct WindowState {
 @implementation GraphicsWindow
 - (void)sendEvent:(NSEvent*)event {
     // Drawing shortcuts must work even while the tool list has focus.
-    if (event.type == NSEventTypeKeyDown &&
+    if (!self.attachedSheet && event.type == NSEventTypeKeyDown &&
         !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                 NSEventModifierFlagOption))) {
         switch (event.keyCode) {
@@ -86,8 +94,53 @@ struct WindowState {
             state->canvas.width(), state->canvas.height());
         if (point && state->callbacks.onCanvasClick) {
             [self.window makeFirstResponder:self];
-            state->callbacks.onCanvasClick(*point);
+            const bool handled = event.clickCount > 1 && state->callbacks.onCanvasDoubleClick
+                && state->callbacks.onCanvasDoubleClick(*point);
+            if (!handled) {
+                if (state->callbacks.onCanvasModifiedClick)
+                    state->callbacks.onCanvasModifiedClick(*point, (event.modifierFlags & NSEventModifierFlagShift) != 0);
+                else state->callbacks.onCanvasClick(*point);
+            }
         }
+        [controller refresh];
+    } catch (...) { [controller fail]; }
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* area in [self.trackingAreas copy]) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
+        options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
+}
+- (void)mouseMoved:(NSEvent*)event {
+    if (!self.state || self.state->stopped) return;
+    auto* controller = ((GraphicsWindow*)self.window).controller;
+    try {
+        const NSPoint location = [self convertPoint:event.locationInWindow fromView:nil];
+        const auto point = platform::canvasPointFromClient(
+            {int(std::floor(location.x)), int(std::floor(location.y))}, self.state->canvas.width(), self.state->canvas.height());
+        if (self.state->callbacks.onCanvasMove) self.state->callbacks.onCanvasMove(point);
+        [controller refresh];
+    } catch (...) { [controller fail]; }
+}
+- (void)mouseDragged:(NSEvent*)event { [self mouseMoved:event]; }
+- (void)mouseExited:(NSEvent*)event {
+    (void)event;
+    if (!self.state || self.state->stopped) return;
+    auto* controller = ((GraphicsWindow*)self.window).controller;
+    try {
+        if (self.state->callbacks.onCanvasMove) self.state->callbacks.onCanvasMove(std::nullopt);
+        [controller refresh];
+    } catch (...) { [controller fail]; }
+}
+- (void)mouseUp:(NSEvent*)event {
+    if (!self.state || self.state->stopped) return;
+    auto* controller = ((GraphicsWindow*)self.window).controller;
+    try {
+        const NSPoint location = [self convertPoint:event.locationInWindow fromView:nil];
+        const auto point = platform::canvasPointFromClient(
+            {int(std::floor(location.x)), int(std::floor(location.y))}, self.state->canvas.width(), self.state->canvas.height());
+        if (point && self.state->callbacks.onCanvasRelease) self.state->callbacks.onCanvasRelease(*point);
         [controller refresh];
     } catch (...) { [controller fail]; }
 }
@@ -129,6 +182,240 @@ struct WindowState {
 @end
 
 @implementation GraphicsController
+- (void)showError:(const std::exception&)error {
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"操作未完成";
+    NSString* message=[NSString stringWithUTF8String:error.what()];
+    alert.informativeText=message?message:@"无法完成操作。";
+    [alert addButtonWithTitle:@"好"];
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (void)writeDocumentChoosingPath:(BOOL)saveAs completion:(void (^)(BOOL))completion {
+    auto& cb=self.state->callbacks;
+    if(!cb.documentState || !cb.onSaveDocument) { completion(NO); return; }
+    const auto state=cb.documentState();
+    NSString* path=state.path.empty()?nil:[NSString stringWithUTF8String:state.path.c_str()];
+    if(!saveAs && path) {
+        try { cb.onSaveDocument(path.UTF8String); [self refresh]; completion(YES); }
+        catch(const std::exception& error) { [self showError:error]; completion(NO); }
+        return;
+    }
+    NSSavePanel* panel=[NSSavePanel savePanel];
+    panel.title=@"保存图形文档";
+    panel.allowedContentTypes=@[[UTType typeWithFilenameExtension:@"cgl" conformingToType:UTTypeData]];
+    panel.canCreateDirectories=YES; panel.extensionHidden=NO;
+    panel.nameFieldStringValue=path?path.lastPathComponent:@"未命名.cgl";
+    if(path) panel.directoryURL=[NSURL fileURLWithPath:path.stringByDeletingLastPathComponent];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if(response!=NSModalResponseOK) { completion(NO); return; }
+        try {
+            self.state->callbacks.onSaveDocument(panel.URL.path.UTF8String);
+            [self refresh]; completion(YES);
+        } catch(const std::exception& error) { [self showError:error]; completion(NO); }
+    }];
+}
+- (void)confirmDiscardWithCompletion:(void (^)(BOOL))completion {
+    if(!self.state->callbacks.documentState || !self.state->callbacks.documentState().dirty) { completion(YES); return; }
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"要保存对当前文档的更改吗？";
+    alert.informativeText=@"未保存的更改会在关闭或切换文档后丢失。";
+    [alert addButtonWithTitle:@"保存"]; [alert addButtonWithTitle:@"取消"]; [alert addButtonWithTitle:@"不保存"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if(response==NSAlertFirstButtonReturn) [self writeDocumentChoosingPath:NO completion:completion];
+        else completion(response==NSAlertThirdButtonReturn);
+    }];
+}
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+    (void)sender;
+    if(self.state->error) return YES;
+    if(self.window.attachedSheet) return NO;
+    if(!self.state->callbacks.documentState || !self.state->callbacks.documentState().dirty) return YES;
+    [self confirmDiscardWithCompletion:^(BOOL allowed) { if(allowed) [self.window close]; }];
+    return NO;
+}
+- (void)newDocument:(id)sender {
+    (void)sender;
+    [self confirmDiscardWithCompletion:^(BOOL allowed) {
+        if(!allowed) return;
+        try { if(self.state->callbacks.onNewDocument) self.state->callbacks.onNewDocument(); [self refresh]; }
+        catch(const std::exception& error) { [self showError:error]; }
+    }];
+}
+- (void)openDocument:(id)sender {
+    (void)sender;
+    NSOpenPanel* panel=[NSOpenPanel openPanel]; panel.title=@"打开图形文档";
+    panel.allowedContentTypes=@[[UTType typeWithFilenameExtension:@"cgl" conformingToType:UTTypeData]];
+    panel.allowsMultipleSelection=NO; panel.canChooseDirectories=NO;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if(response!=NSModalResponseOK) return;
+        NSString* path=panel.URL.path;
+        [self confirmDiscardWithCompletion:^(BOOL allowed) {
+            if(!allowed) return;
+            try {
+                if(self.state->callbacks.onOpenDocument) self.state->callbacks.onOpenDocument(path.UTF8String);
+                [self refresh];
+            } catch(const std::exception& error) { [self showError:error]; }
+        }];
+    }];
+}
+- (void)saveDocument:(id)sender { (void)sender; [self writeDocumentChoosingPath:NO completion:^(BOOL saved){(void)saved;}]; }
+- (void)saveDocumentAs:(id)sender { (void)sender; [self writeDocumentChoosingPath:YES completion:^(BOOL saved){(void)saved;}]; }
+- (void)closeDocument:(id)sender { (void)sender; [self.window performClose:nil]; }
+- (void)undoDocument:(id)sender {
+    (void)sender;
+    try { if(self.state->callbacks.onUndoEdit) self.state->callbacks.onUndoEdit(); [self refresh]; }
+    catch(const std::exception& error) { [self showError:error]; }
+}
+- (void)redoDocument:(id)sender {
+    (void)sender;
+    try { if(self.state->callbacks.onRedoEdit) self.state->callbacks.onRedoEdit(); [self refresh]; }
+    catch(const std::exception& error) { [self showError:error]; }
+}
+- (void)strokePreset:(NSMenuItem*)sender {
+    try {
+        const auto rgb=sender.tag;
+        self.state->callbacks.onStrokeColor({static_cast<std::uint8_t>((rgb>>16)&255),static_cast<std::uint8_t>((rgb>>8)&255),static_cast<std::uint8_t>(rgb&255)});
+        [self refresh];
+    } catch(const std::exception& error) { [self showError:error]; }
+}
+- (void)fillPreset:(NSMenuItem*)sender {
+    try {
+        const auto rgb=sender.tag;
+        self.state->callbacks.onFillColor({static_cast<std::uint8_t>((rgb>>16)&255),static_cast<std::uint8_t>((rgb>>8)&255),static_cast<std::uint8_t>(rgb&255)});
+        [self refresh];
+    } catch(const std::exception& error) { [self showError:error]; }
+}
+- (void)customColor:(NSMenuItem*)sender {
+    const BOOL fill=sender.tag==1;
+    const auto state=self.state->callbacks.documentState();
+    const auto current=fill?state.fillColor:state.stroke.color;
+    NSAlert* alert=[NSAlert new]; alert.messageText=fill?@"填充颜色":@"描边颜色";
+    alert.informativeText=@"输入红、绿、蓝三个分量，每项为 0～255 的整数。";
+    NSView* inputs=[[NSView alloc] initWithFrame:NSMakeRect(0,0,260,96)];
+    NSMutableArray<NSTextField*>* fields=[NSMutableArray new];
+    NSArray<NSString*>* labels=@[@"红 R", @"绿 G", @"蓝 B"];
+    const int values[]={current.red,current.green,current.blue};
+    for(int i=0;i<3;++i) {
+        NSTextField* label=[NSTextField labelWithString:labels[i]];
+        label.frame=NSMakeRect(0,68-i*32,60,24); [inputs addSubview:label];
+        [fields addObject:[[NSTextField alloc] initWithFrame:NSMakeRect(70,68-i*32,180,24)]];
+        fields[i].stringValue=[NSString stringWithFormat:@"%d",values[i]];
+        fields[i].accessibilityLabel=labels[i]; [inputs addSubview:fields[i]];
+        if(i>0) fields[i-1].nextKeyView=fields[i];
+    }
+    alert.accessoryView=inputs; [alert addButtonWithTitle:@"应用"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:fields[0]];
+    [self presentStyleAlert:alert fields:fields kind:fill?1:0];
+}
+- (void)widthPreset:(NSMenuItem*)sender {
+    try { self.state->callbacks.onStrokeWidth(static_cast<int>(sender.tag)); [self refresh]; }
+    catch(const std::exception& error) { [self showError:error]; }
+}
+- (void)customWidth:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"设置线宽"; alert.informativeText=@"输入 1～101 的整数（像素）。";
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,220,26)];
+    field.stringValue=[NSString stringWithFormat:@"%d",self.state->callbacks.documentState().stroke.width];
+    alert.accessoryView=field; [alert addButtonWithTitle:@"应用"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:field];
+    [self presentStyleAlert:alert fields:@[field] kind:2];
+}
+- (void)presentStyleAlert:(NSAlert*)alert fields:(NSArray<NSTextField*>*)fields kind:(NSInteger)kind {
+    self.styleAlert=alert; self.styleFields=fields; self.styleInputKind=kind;
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        (void)response; self.styleAlert=nil; self.styleFields=nil;
+    }];
+    // Validate before ending the sheet, so invalid input remains editable.
+    alert.buttons[0].target=self; alert.buttons[0].action=@selector(applyStyleInput:);
+}
+- (void)applyStyleInput:(id)sender {
+    (void)sender;
+    NSAlert* alert=self.styleAlert; if(!alert) return;
+    const BOOL width=self.styleInputKind==2;
+    NSInteger values[3]={}; bool valid=true;
+    for(NSUInteger i=0;i<self.styleFields.count;++i) {
+        NSScanner* scanner=[NSScanner scannerWithString:self.styleFields[i].stringValue];
+        if(![scanner scanInteger:&values[i]] || !scanner.isAtEnd ||
+           values[i]<(width?1:0) || values[i]>(width?101:255)) valid=false;
+    }
+    if(!valid) {
+        alert.informativeText=width?@"输入无效，请输入 1～101 的整数。":@"输入无效：红、绿、蓝均须为 0～255 的整数。";
+        [alert layout]; return;
+    }
+    try {
+        if(width) self.state->callbacks.onStrokeWidth(static_cast<int>(values[0]));
+        else {
+            const graphics::Color color{static_cast<std::uint8_t>(values[0]),static_cast<std::uint8_t>(values[1]),static_cast<std::uint8_t>(values[2])};
+            if(self.styleInputKind==1) self.state->callbacks.onFillColor(color);
+            else self.state->callbacks.onStrokeColor(color);
+        }
+        [self refresh]; [self.window endSheet:alert.window returnCode:NSAlertFirstButtonReturn];
+    } catch(const std::exception& error) {
+        NSString* message=[NSString stringWithUTF8String:error.what()];
+        alert.informativeText=message?message:@"无法修改样式。"; [alert layout];
+    }
+}
+- (void)lineStyle:(NSMenuItem*)sender {
+    try { self.state->callbacks.onLineStyle(sender.tag==0?graphics::LineStyle::Solid:graphics::LineStyle::Dashed); [self refresh]; }
+    catch(const std::exception& error) { [self showError:error]; }
+}
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+    if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
+    if(self.window.attachedSheet) return NO;
+    const auto state=self.state->callbacks.documentState();
+    if(item.action==@selector(undoDocument:)) {
+        item.title=state.canUndo?[@"撤销 " stringByAppendingString:[NSString stringWithUTF8String:state.undoLabel.c_str()]]:@"撤销";
+        return state.canUndo;
+    }
+    if(item.action==@selector(redoDocument:)) {
+        item.title=state.canRedo?[@"重做 " stringByAppendingString:[NSString stringWithUTF8String:state.redoLabel.c_str()]]:@"重做";
+        return state.canRedo;
+    }
+    if(item.action==@selector(widthPreset:)) item.state=!state.mixedWidth && item.tag==state.stroke.width?NSControlStateValueOn:NSControlStateValueOff;
+    if(item.action==@selector(lineStyle:)) item.state=!state.mixedLineStyle && item.tag==(state.stroke.lineStyle==graphics::LineStyle::Solid?0:1)?NSControlStateValueOn:NSControlStateValueOff;
+    if(item.action==@selector(strokePreset:) || item.action==@selector(fillPreset:)) {
+        const auto c=item.action==@selector(fillPreset:)?state.fillColor:state.stroke.color;
+        const bool mixed=item.action==@selector(fillPreset:)?state.mixedFill:state.mixedColor;
+        item.state=!mixed && item.tag==((int(c.red)<<16)|(int(c.green)<<8)|int(c.blue))?NSControlStateValueOn:NSControlStateValueOff;
+    }
+    return YES;
+}
+- (void)installMenus {
+    NSMenu* bar=[NSMenu new];
+    const auto submenu=[&](NSMenu* parent,NSString* title) {
+        NSMenuItem* item=[[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+        item.submenu=[[NSMenu alloc] initWithTitle:title]; [parent addItem:item]; return item.submenu;
+    };
+    const auto add=[&](NSMenu* parent,NSString* title,SEL action,NSString* key,BOOL shift=NO) {
+        NSMenuItem* item=[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
+        item.target=self; item.keyEquivalentModifierMask=NSEventModifierFlagCommand|(shift?NSEventModifierFlagShift:0);
+        [parent addItem:item]; return item;
+    };
+    NSMenu* app=submenu(bar,@"图形学实验");
+    NSMenuItem* quit=add(app,@"退出图形学实验",@selector(terminate:),@"q"); quit.target=NSApp;
+    NSMenu* file=submenu(bar,@"文件");
+    add(file,@"新建",@selector(newDocument:),@"n"); add(file,@"打开…",@selector(openDocument:),@"o");
+    [file addItem:NSMenuItem.separatorItem];
+    add(file,@"保存",@selector(saveDocument:),@"s"); add(file,@"另存为…",@selector(saveDocumentAs:),@"s",YES);
+    [file addItem:NSMenuItem.separatorItem]; add(file,@"关闭",@selector(closeDocument:),@"w");
+    NSMenu* edit=submenu(bar,@"编辑");
+    add(edit,@"撤销",@selector(undoDocument:),@"z"); add(edit,@"重做",@selector(redoDocument:),@"z",YES);
+    NSMenu* style=submenu(bar,@"样式");
+    NSArray<NSString*>* names=@[@"黑色",@"红色",@"绿色",@"蓝色",@"橙色",@"紫色",@"白色"];
+    const int colors[]={0x000000,0xDC2828,0x209050,0x2864DC,0xEF8A20,0x9040B0,0xFFFFFF};
+    for(int fill=0;fill<2;++fill) {
+        NSMenu* palette=submenu(style,fill?@"填充颜色":@"描边颜色");
+        for(NSUInteger i=0;i<names.count;++i) {
+            auto item=add(palette,names[i],fill?@selector(fillPreset:):@selector(strokePreset:),@""); item.tag=colors[i];
+        }
+        [palette addItem:NSMenuItem.separatorItem]; add(palette,@"自定义颜色…",@selector(customColor:),@"").tag=fill;
+    }
+    NSMenu* widths=submenu(style,@"线宽");
+    for(int width:{1,2,3,5,8,10,20}) add(widths,[NSString stringWithFormat:@"%d 像素",width],@selector(widthPreset:),@"").tag=width;
+    [widths addItem:NSMenuItem.separatorItem]; add(widths,@"自定义线宽…",@selector(customWidth:),@"");
+    NSMenu* lines=submenu(style,@"线样式");
+    add(lines,@"实线",@selector(lineStyle:),@"").tag=0; add(lines,@"虚线",@selector(lineStyle:),@"").tag=1;
+    NSApp.mainMenu=bar;
+}
+
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)tableView {
     (void)tableView;
     return static_cast<NSInteger>(self.state->callbacks.tools.size());
@@ -155,6 +442,14 @@ struct WindowState {
 - (void)refresh {
     auto& cb = self.state->callbacks;
     if (cb.title) self.window.title = nativeString(cb.title());
+    if (cb.documentState) {
+        const auto document = cb.documentState();
+        NSString* path = document.path.empty()?nil:[NSString stringWithUTF8String:document.path.c_str()];
+        self.window.title = [NSString stringWithFormat:@"%@%@ — %@",path?path.lastPathComponent:@"未命名",
+            document.dirty?@" · 未保存":@"",self.window.title];
+        self.window.documentEdited = document.dirty;
+        self.window.representedFilename = path?path:@"";
+    }
     if (cb.selectedTool) {
         const int selected = cb.selectedTool();
         for (std::size_t i = 0; i < cb.tools.size(); ++i) {
@@ -191,7 +486,7 @@ struct WindowState {
 }
 - (void)tick:(NSTimer*)timer {
     (void)timer;
-    if (self.state->stopped) return;
+    if (self.state->stopped || self.window.attachedSheet || NSApp.modalWindow) return;
     try {
         auto& state = *self.state;
         bool changed = false;
@@ -243,7 +538,7 @@ struct WindowState {
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     (void)sender;
-    [self.window close];
+    [self.window performClose:nil];
     return NSTerminateCancel; // Return through main() to retain the normal exit summary.
 }
 @end
@@ -262,6 +557,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
             backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed = NO;
+        window.acceptsMouseMovedEvents = YES;
         // Match the fixed light canvas/sidebar colors in both system themes.
         window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         window.controller = controller;
@@ -303,12 +599,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         hint.frame = NSMakeRect(16, canvas.height() - 52, kSidebarWidth - 28, 44);
         [view addSubview:hint];
 
-        NSMenu* menu = [NSMenu new];
-        NSMenuItem* appItem = [NSMenuItem new];
-        [menu addItem:appItem];
-        appItem.submenu = [NSMenu new];
-        [appItem.submenu addItemWithTitle:@"退出图形学实验" action:@selector(terminate:) keyEquivalent:@"q"];
-        app.mainMenu = menu;
+        [controller installMenus];
         app.delegate = controller;
         NSTimer* timer = nil;
         try {
@@ -325,7 +616,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         } catch (...) { state.error = std::current_exception(); }
         [timer invalidate];
         list.delegate = nil; list.dataSource = nil;
-        window.delegate = nil; app.delegate = nil;
+        window.delegate = nil; app.delegate = nil; app.mainMenu = nil;
         view.state = nullptr;
         [window close];
         if (state.error) std::rethrow_exception(state.error);

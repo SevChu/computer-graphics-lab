@@ -41,6 +41,8 @@
 - (void)test_arc3_tool_test { [self runExecutable:@"arc3_tool_test"]; }
 - (void)test_arc_by_endpoints_test { [self runExecutable:@"arc_by_endpoints_test"]; }
 - (void)test_arc_tool_test { [self runExecutable:@"arc_tool_test"]; }
+- (void)test_document_test { [self runExecutable:@"document_test"]; }
+- (void)test_scene_test { [self runExecutable:@"scene_test"]; }
 - (void)test_canvas_test { [self runExecutable:@"canvas_test"]; }
 - (void)test_clip_line_test { [self runExecutable:@"clip_line_test"]; }
 - (void)test_line_tool_test { [self runExecutable:@"line_tool_test"]; }

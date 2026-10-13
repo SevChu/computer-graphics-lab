@@ -85,6 +85,17 @@ std::vector<Point> rasterizeArc(Point center, int radius,
         }
     }
 
+    // A nonzero sweep can fall between all midpoint-circle samples. Render
+    // its nearest start pixel instead of silently saving an invisible arc.
+    if (pixels.empty() && !fullCircle) {
+        const auto px = std::int64_t(center.x) + std::llround(radius * std::cos(s));
+        const auto py = std::int64_t(center.y) - std::llround(radius * std::sin(s));
+        if (px < std::numeric_limits<int>::min() || px > std::numeric_limits<int>::max()
+            || py < std::numeric_limits<int>::min() || py > std::numeric_limits<int>::max())
+            throw std::invalid_argument("圆弧像素超出整数坐标范围。");
+        pixels.push_back({static_cast<int>(px), static_cast<int>(py)});
+    }
+
     // 去重（八个对称点在某些位置会重复）。
     std::sort(pixels.begin(), pixels.end(),
               [](const Point& a, const Point& b) {

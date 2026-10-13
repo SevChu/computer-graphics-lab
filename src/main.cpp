@@ -1,4 +1,6 @@
 #include "graphics/types.hpp"
+#include "graphics/scene.hpp"
+#include "graphics/document.hpp"
 #include "graphics/rasterize_line.hpp"
 #include "graphics/rasterize_arc.hpp"
 #include "graphics/rasterize_stroke.hpp"
@@ -26,12 +28,13 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <type_traits>
 #include <vector>
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3, Polygon, Fill };
+enum class DrawMode { Line, Arc, Arc3, Polygon, Fill, ClipRect, ClipConvex, Select };
 
 bool parsePolygon(const std::string& input, graphics::Polygon& polygon) {
     std::istringstream stream(input);
@@ -169,34 +172,45 @@ bool parseColor(const std::string& input, graphics::Color& color) {
     return true;
 }
 
-bool isFullCircle(double startRad, double endRad) {
-    const double s = std::fmod(startRad, 2.0 * kPi);
-    const double e = std::fmod(endRad, 2.0 * kPi);
-    return std::fabs(std::remainder(s - e, 2.0 * kPi)) < 1e-9;
-}
 
 } // namespace
 
 int main() {
     ConsoleEncoding consoleEncoding;
 
-    std::vector<graphics::LineSegment> lines;
-    std::vector<graphics::ArcSegment>  arcs;
-    std::vector<graphics::ArcByEndpoints>       arcsByEndpoints;
-    std::vector<graphics::ArcThroughThreePoints> arcsThroughThree;
-    std::vector<graphics::Polygon> polygons;
-    // Zero-area clipping windows are lines/points, not invalid Polygon objects.
-    std::vector<graphics::LineSegment> degenerateClipWindows;
+    graphics::Document document(800, 600);
+    auto& scene = document.scene();
+    const auto polygonCount = [&] {
+        auto count = scene.count<graphics::Polygon>();
+        for (const auto& object : scene.objects())
+            if (const auto* w = std::get_if<graphics::ClipWindow>(&object.geometry)) count += w->vertices.size() > 2;
+        return count;
+    };
+    const auto degenerateCount = [&] {
+        std::size_t count = 0;
+        for (const auto& object : scene.objects())
+            if (const auto* w = std::get_if<graphics::ClipWindow>(&object.geometry)) count += w->vertices.size() <= 2;
+        return count;
+    };
     graphics::Canvas canvas(800, 600);
-    std::optional<graphics::Canvas> polygonPreview;
+    graphics::Canvas fillBoundary(800, 600);
+    const auto redraw = [&] { scene.render(canvas, fillBoundary); };
+    std::optional<graphics::Canvas> draftPreview;
     interaction::LineTool lineTool;
     interaction::ArcTool  arcTool;
+    std::wstring arcMessage;
     interaction::Arc3Tool arc3Tool;
     interaction::PolygonTool polygonTool;
-    graphics::StrokeStyle currentStyle;
-    graphics::FillStyle currentFill;
+    std::vector<graphics::Point> clipPoints; // Clipping window vertices only.
+    std::vector<graphics::Point> clipGuide;
+    std::optional<graphics::Point> hoverPoint;
+    std::wstring clipMessage;
+
+    auto& currentStyle = document.stroke();
+    auto& currentFill = document.fill();
     DrawMode mode = DrawMode::Line;
 
+    std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
     std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
               << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
               << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
@@ -206,7 +220,7 @@ int main() {
               << "多边形：选择左侧工具，左键逐点输入，Enter闭合，Backspace撤回一点。\n"
               << "  键盘 poly x1 y1 x2 y2 x3 y3 ... 直接提交多边形。\n"
               << "  poly 切换多边形工具；done 完成鼠标选点；undo 撤回一点。\n"
-              << "  支持凹、凸简单多边形，默认浅蓝填充；轮廓使用当前颜色、线型和线宽。\n"
+              << "  支持凹、凸简单多边形，默认只画轮廓；轮廓使用当前颜色、线型和线宽。\n"
               << "  fill on|off 开关多边形填充；\nfillrgb r g b 设置填充色，rgb 设置轮廓色。\n"
               <<"\n"
               << "挑战问题（任意模式可输入）：\n"
@@ -215,6 +229,8 @@ int main() {
               << "实验二任务3（任意模式可输入）：\n"
               << "  clip x1 y1 x2 y2 xMin yMin xMax yMax  Cohen-Sutherland 矩形窗口裁剪\n"
               << "  clipc x1 y1 x2 y2 vx1 vy1 vx2 vy2 ...  凸多边形窗口裁剪（挑战问题）\n"
+              << "  鼠标裁剪：先画线，再选矩形或凸多边形窗口，裁剪画布已有线段。\n"
+              << "  clip / clipc 不带参数可切换裁剪工具；Backspace撤回，右键/Esc取消。\n"
               << "  窗口轮廓以灰色虚线绘制；可见部分按当前颜色、线型和线宽绘制。\n"
               << "样式命令：w n 设置线宽，ls solid|dash 设置线型，rgb r g b 设置颜色。\n"
               << "点击左侧工具直接选择模式；输入 m 仍可循环切换。\n"
@@ -224,45 +240,105 @@ int main() {
 
     const auto cancelTools = [&] {
         lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
-        polygonPreview.reset();
+        clipPoints.clear();
+        clipGuide.clear();
+        hoverPoint.reset();
+        clipMessage.clear();
+        arcMessage.clear();
+        draftPreview.reset();
     };
 
     // Preview is separate from committed pixels. Cancellation never erases
     // previous drawings, including shapes underneath the temporary polyline.
-    const auto refreshPolygonPreview = [&] {
-        if (polygonTool.vertices().empty()) { polygonPreview.reset(); return; }
-        auto preview = canvas;
-        const auto pixels = graphics::rasterizePolygonPath(polygonTool.vertices(), false);
-        for (auto point : pixels) preview.setPixel(point, {50, 110, 220});
-        for (const auto point : polygonTool.vertices()) {
-            for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx) {
-                const auto x = std::int64_t(point.x) + dx, y = std::int64_t(point.y) + dy;
-                if (x >= 0 && x < preview.width() && y >= 0 && y < preview.height())
-                    preview.setPixel({static_cast<int>(x), static_cast<int>(y)}, {50, 110, 220});
-            }
+    const auto isClipMode = [&] {
+        return mode == DrawMode::ClipRect || mode == DrawMode::ClipConvex;
+    };
+    const auto refreshPreview = [&] {
+        if (mode == DrawMode::Select) {
+            if (scene.selection().empty()) { draftPreview.reset(); return; }
+            draftPreview = canvas;
+            scene.drawSelection(*draftPreview);
+            return;
         }
-        polygonPreview = std::move(preview);
+        if (mode == DrawMode::Arc) {
+            if (!arcTool.center()) { draftPreview.reset(); return; }
+            auto preview = canvas;
+            const auto center = *arcTool.center();
+            const auto marker = [&](graphics::Point p) {
+                for (int d = -3; d <= 3; ++d) {
+                    preview.setPixel({p.x + d, p.y}, {50, 110, 220});
+                    preview.setPixel({p.x, p.y + d}, {50, 110, 220});
+                }
+            };
+            const auto guide = [&](graphics::Point p) {
+                const graphics::StrokeStyle dashed{{150,150,150}, 1, graphics::LineStyle::Dashed};
+                for (auto q : graphics::rasterizeStroke(graphics::rasterizeLine(center, p), dashed))
+                    preview.setPixel(q, dashed.color);
+            };
+            if (arcTool.startPoint()) { guide(*arcTool.startPoint()); marker(*arcTool.startPoint()); }
+            if (hoverPoint) {
+                guide(*hoverPoint);
+                if (const auto arc = arcTool.preview(*hoverPoint)) {
+                    for (auto p : graphics::rasterizeArc(*arc)) preview.setPixel(p, {50,110,220});
+                }
+            }
+            marker(center);
+            draftPreview = std::move(preview);
+            return;
+        }
+        const auto& points = isClipMode() ? clipPoints : polygonTool.vertices();
+        if (points.empty() && clipGuide.empty()) { draftPreview.reset(); return; }
+        auto preview = canvas;
+        if (isClipMode() && !points.empty()) {
+            // A new window is an independent operation. Show the original
+            // scene while selecting, without modifying the previous result.
+            preview.clear();
+            graphics::Canvas ignoredBoundary(canvas.width(), canvas.height());
+            scene.render(preview, ignoredBoundary, true);
+        }
+        const auto path = [&](const std::vector<graphics::Point>& vertices, bool closed,
+                              graphics::Color color, bool dashed) {
+            if (vertices.empty()) return;
+            const std::size_t count = closed ? vertices.size() : vertices.size() - 1;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto edge = graphics::rasterizeLine(vertices[i], vertices[(i + 1) % vertices.size()]);
+                const graphics::StrokeStyle style{color, 1, dashed ? graphics::LineStyle::Dashed : graphics::LineStyle::Solid};
+                for (auto p : graphics::rasterizeStroke(edge, style)) preview.setPixel(p, color);
+            }
+        };
+        if (isClipMode()) {
+            path(clipGuide, true, {150, 150, 150}, true);
+            auto tentative = points;
+            if (hoverPoint && !points.empty()) tentative.push_back(*hoverPoint);
+            if (mode == DrawMode::ClipRect && tentative.size() >= 2) {
+                const auto a = tentative.front(), b = tentative.back();
+                path({a, {b.x, a.y}, b, {a.x, b.y}}, true, {50, 110, 220}, true);
+            } else {
+                path(points, points.size() >= 3, {50, 110, 220}, false);
+                if (hoverPoint && !points.empty())
+                    path({points.back(), *hoverPoint}, false, {50, 110, 220}, true);
+            }
+        } else {
+            path(points, false, {50, 110, 220}, false);
+        }
+        for (const auto point : points) {
+            for (int dy = -2; dy <= 2; ++dy) for (int dx = -2; dx <= 2; ++dx)
+                preview.setPixel({point.x + dx, point.y + dy}, {50, 110, 220});
+        }
+        draftPreview = std::move(preview);
     };
 
     const auto submitPolygon = [&](const graphics::Polygon& polygon) {
         try {
-            const auto centerline = graphics::rasterizePolygonPath(polygon.vertices);
-            const auto coverage = graphics::rasterizeStroke(centerline, polygon.stroke, true);
-            const auto spans = polygon.fill.enabled
-                ? graphics::scanConvertPolygon(polygon.vertices, {0, 0, canvas.width(), canvas.height()})
-                : std::vector<graphics::ScanSpan>{};
-            // Validate/generate everything before committing any geometry/pixels.
-            polygons.push_back(polygon);
-            std::size_t filled = 0;
-            for (const auto span : spans) filled += canvas.fillSpan(span, polygon.fill.color);
-            // Outline goes last, so the fill never paints over the stroke.
-            for (auto point : coverage) canvas.setPixel(point, polygon.stroke.color);
-            std::cout << "已保存第 " << polygons.size() << " 个多边形，"
+            const auto id = scene.add(polygon);
+            const auto stats = scene.stats(id);
+            redraw();
+            std::cout << "已保存第 " << polygonCount() << " 个多边形，"
                       << polygon.vertices.size() << " 个顶点，轮廓覆盖 "
-                      << coverage.size() << " 个像素；";
+                      << stats.coverage << " 个像素；";
             if (polygon.fill.enabled) {
-                std::cout << "扫描线填充 " << filled << " 个像素，"
-                          << spans.size() << " 个水平区间。\n";
+                std::cout << "扫描线填充 " << stats.filled << " 个像素，"
+                          << stats.spans << " 个水平区间。\n";
             } else {
                 std::cout << "仅绘制轮廓。\n";
             }
@@ -279,7 +355,7 @@ int main() {
         if (mode != DrawMode::Polygon) return;
         try {
             if (submitPolygon(polygonTool.finish(currentStyle, currentFill))) {
-                polygonTool.cancel(); polygonPreview.reset();
+                polygonTool.cancel(); draftPreview.reset();
             }
         } catch (const std::invalid_argument& error) {
             std::cout << "无法闭合：" << error.what() << " 已保留选点，可继续选点或撤回。\n";
@@ -289,103 +365,58 @@ int main() {
     const auto undoPolygonPoint = [&] {
         if (mode != DrawMode::Polygon) return;
         polygonTool.undo();
-        refreshPolygonPreview();
+        refreshPreview();
         std::cout << "多边形当前有 " << polygonTool.vertices().size() << " 个待选顶点。\n";
     };
 
-    // 中心线 → 线型/线宽覆盖 → 画布；返回覆盖像素数，失败返回 nullopt。
-    const auto drawCoverage = [&](const std::vector<graphics::Point>& centerline,
-                                  const graphics::StrokeStyle& stroke,
-                                  bool closed,
-                                  const char* what) -> std::optional<std::size_t> {
-        std::vector<graphics::Point> coverage;
-        try {
-            coverage = graphics::rasterizeStroke(centerline, stroke, closed);
-        } catch (const std::length_error&) {
-            std::cout << what << "的覆盖像素超过上限；本条图形未保存。\n";
-            return std::nullopt;
-        } catch (const std::invalid_argument&) {
-            std::cout << what << "扩宽后超出整数坐标范围；本条图形未保存。\n";
-            return std::nullopt;
-        }
-        for (const auto pixel : coverage) canvas.setPixel(pixel, stroke.color);
-        return coverage.size();
-    };
-
     const auto submitLine = [&](const graphics::LineSegment& line) {
-        std::vector<graphics::Point> centerline;
         try {
-            centerline = graphics::rasterizeLine(line.start, line.end);
+            const auto id = scene.add(line);
+            redraw();
+            std::cout << "已保存第 " << scene.count<graphics::LineSegment>() << " 条线段，线宽 "
+                      << line.stroke.width << "，覆盖 " << scene.stats(id).coverage << " 个像素。\n";
+            return true;
         } catch (const std::length_error&) {
-            std::cout << "线段过长；本条线段未保存。\n";
-            return false;
+            std::cout << "线段过长或覆盖像素超过上限；本条线段未保存。\n";
+        } catch (const std::invalid_argument&) {
+            std::cout << "线段扩宽后超出整数坐标范围；本条线段未保存。\n";
         }
-        const auto coverageCount = drawCoverage(centerline, line.stroke, false, "线段");
-        if (!coverageCount) return false;
-        lines.push_back(line);
-        std::cout << "已保存第 " << lines.size() << " 条线段，线宽 "
-                  << line.stroke.width << "，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
+        return false;
     };
-
     const auto submitArc = [&](const graphics::ArcSegment& arc) {
-        std::vector<graphics::Point> centerline;
         try {
-            centerline = graphics::rasterizeArc(arc.center, arc.radius,
-                                                arc.startAngleRad, arc.endAngleRad);
+            const auto id = scene.add(arc);
+            redraw();
+            std::cout << "已保存第 " << scene.count<graphics::ArcSegment>() << " 条圆弧，半径 "
+                      << arc.radius << "，覆盖 " << scene.stats(id).coverage << " 个像素。\n";
+            return true;
         } catch (const std::length_error&) {
-            std::cout << "圆弧半径过大；本条圆弧未保存。\n";
-            return false;
+            std::cout << "圆弧半径过大或覆盖像素超过上限；本条圆弧未保存。\n";
         } catch (const std::invalid_argument&) {
             std::cout << "圆弧参数无效或超出整数坐标范围；本条圆弧未保存。\n";
-            return false;
         }
-        const bool closed = isFullCircle(arc.startAngleRad, arc.endAngleRad);
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, closed, "圆弧");
-        if (!coverageCount) return false;
-        arcs.push_back(arc);
-        std::cout << "已保存第 " << arcs.size() << " 条圆弧，半径 "
-                  << arc.radius << "，中心线 " << centerline.size()
-                  << " 个像素，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
+        return false;
     };
-
+    const auto submitEndpointArc = [&](const auto& arc, const char* name) {
+        using Arc = std::decay_t<decltype(arc)>;
+        try {
+            const auto id = scene.add(arc);
+            redraw();
+            std::cout << "已保存第 " << scene.count<Arc>() << " 条" << name
+                      << "，覆盖 " << scene.stats(id).coverage << " 个像素。\n";
+            return true;
+        } catch (const std::invalid_argument& error) {
+            std::cout << name << "无解：" << error.what() << '\n';
+        } catch (const std::length_error&) {
+            std::cout << name << "超过像素上限；本条圆弧未保存。\n";
+        }
+        return false;
+    };
     const auto submitArcByEndpoints = [&](const graphics::ArcByEndpoints& arc) {
-        std::vector<graphics::Point> centerline;
-        try {
-            centerline = graphics::rasterizeArc(arc);
-        } catch (const std::invalid_argument& error) {
-            std::cout << "两点圆弧无解：" << error.what() << '\n';
-            return false;
-        } catch (const std::length_error&) {
-            std::cout << "两点圆弧超过像素上限；本条圆弧未保存。\n";
-            return false;
-        }
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, false, "圆弧");
-        if (!coverageCount) return false;
-        arcsByEndpoints.push_back(arc);
-        std::cout << "已保存第 " << arcsByEndpoints.size()
-                  << " 条两点圆弧，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
+        return submitEndpointArc(arc, "两点圆弧");
     };
-
     const auto submitArcThroughThree = [&](const graphics::ArcThroughThreePoints& arc) {
-        std::vector<graphics::Point> centerline;
-        try {
-            centerline = graphics::rasterizeArc(arc);
-        } catch (const std::invalid_argument& error) {
-            std::cout << "三点圆弧无解：" << error.what() << '\n';
-            return false;
-        } catch (const std::length_error&) {
-            std::cout << "三点圆弧超过像素上限；本条圆弧未保存。\n";
-            return false;
-        }
-        const auto coverageCount = drawCoverage(centerline, arc.stroke, false, "圆弧");
-        if (!coverageCount) return false;
-        arcsThroughThree.push_back(arc);
-        std::cout << "已保存第 " << arcsThroughThree.size()
-                  << " 条三点圆弧，覆盖 " << *coverageCount << " 个像素。\n";
-        return true;
+        return submitEndpointArc(arc, "三点圆弧");
     };
 
     // 裁剪演示：窗口轮廓（灰色虚线、无填充）+ 裁剪后线段（当前样式）。
@@ -405,44 +436,25 @@ int main() {
             if (vertices.empty()) throw std::invalid_argument("裁剪窗口没有可显示的顶点。");
             const graphics::StrokeStyle windowStyle{{150,150,150}, 1, graphics::LineStyle::Dashed};
             const bool degenerate = vertices.size() <= 2;
-            graphics::Polygon windowPolygon;
-            windowPolygon.vertices = vertices;
-            windowPolygon.stroke = windowStyle;
-            windowPolygon.fill.enabled = false;
-            const graphics::LineSegment windowLine{vertices.front(), vertices.back(), windowStyle};
-            const auto outline = degenerate
-                ? graphics::rasterizeLine(windowLine.start, windowLine.end)
-                : graphics::rasterizePolygonPath(vertices);
-            const auto windowCoverage = graphics::rasterizeStroke(outline, windowStyle, !degenerate);
             graphics::LineSegment visible;
-            std::vector<graphics::Point> lineCoverage;
             if (clipped) {
                 if (!toPixel(clipped->start, visible.start) || !toPixel(clipped->end, visible.end))
                     throw std::invalid_argument("裁剪结果超出整数坐标范围。");
                 visible.stroke = currentStyle;
-                lineCoverage = graphics::rasterizeStroke(
-                    graphics::rasterizeLine(visible.start, visible.end), visible.stroke);
             }
-
-            // Finish all validation, rasterization and allocations before writing
-            // any pixels or changing saved object counts. A failed line leaves no frame.
-            if (degenerate) degenerateClipWindows.reserve(degenerateClipWindows.size() + 1);
-            else polygons.reserve(polygons.size() + 1);
-            if (clipped) lines.reserve(lines.size() + 1);
-            if (degenerate) degenerateClipWindows.push_back(windowLine);
-            else polygons.push_back(std::move(windowPolygon));
-            if (clipped) lines.push_back(visible);
-            for (const auto p : windowCoverage) canvas.setPixel(p, windowStyle.color);
-            for (const auto p : lineCoverage) canvas.setPixel(p, currentStyle.color);
+            std::vector<graphics::Geometry> additions{graphics::ClipWindow{vertices, windowStyle}};
+            if (clipped) additions.push_back(visible);
+            const auto ids = scene.addBatch(std::move(additions));
+            redraw();
             if (degenerate) {
-                std::cout << "已保存退化裁剪窗口（线段或点），覆盖 " << windowCoverage.size() << " 个像素。\n";
+                std::cout << "已保存退化裁剪窗口（线段或点），覆盖 " << scene.stats(ids.front()).coverage << " 个像素。\n";
             } else {
-                std::cout << "已保存第 " << polygons.size() << " 个多边形（裁剪窗口），轮廓覆盖 "
-                          << windowCoverage.size() << " 个像素。\n";
+                std::cout << "已保存第 " << polygonCount() << " 个多边形（裁剪窗口），轮廓覆盖 "
+                          << scene.stats(ids.front()).coverage << " 个像素。\n";
             }
             if (clipped) {
-                std::cout << "已保存第 " << lines.size() << " 条线段，线宽 " << currentStyle.width
-                          << "，覆盖 " << lineCoverage.size() << " 个像素。\n";
+                std::cout << "已保存第 " << scene.count<graphics::LineSegment>() << " 条线段，线宽 " << currentStyle.width
+                          << "，覆盖 " << scene.stats(ids.back()).coverage << " 个像素。\n";
             } else {
                 std::cout << algorithm << "：线段完全位于裁剪窗口之外，仅绘制窗口轮廓。\n";
             }
@@ -456,6 +468,67 @@ int main() {
         return false;
     };
 
+    const auto finishClip = [&] {
+        if (!isClipMode()) return;
+        const std::size_t required = mode == DrawMode::ClipRect ? 2u : 3u;
+        if (clipPoints.size() < required) {
+            clipMessage = L"窗口已选 " + std::to_wstring(clipPoints.size()) + L" 点，还需点击 "
+                + std::to_wstring(required - clipPoints.size()) + L" 个顶点；鼠标虚线是预览";
+            std::cout << "窗口顶点不足：已选 " << clipPoints.size() << " 点，还需 "
+                      << required - clipPoints.size() << " 点。\n";
+            return;
+        }
+        try {
+            if ((scene.count<graphics::LineSegment>() == 0)) throw std::invalid_argument("画布上没有可裁剪的线段，请先使用直线工具绘制。");
+            const auto asDouble = [](graphics::Point p) {
+                return graphics::PointD{double(p.x), double(p.y)};
+            };
+            auto window = clipPoints;
+            graphics::RectD rect{};
+            if (mode == DrawMode::ClipRect) {
+                const auto a = window[0], b = window[1];
+                const int left = std::min(a.x, b.x), right = std::max(a.x, b.x);
+                const int top = std::min(a.y, b.y), bottom = std::max(a.y, b.y);
+                rect = {double(left), double(top), double(right), double(bottom)};
+                window = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+            }
+            std::vector<graphics::PointD> vertices;
+            for (auto p : window) vertices.push_back(asDouble(p));
+            const auto visibleCount = mode == DrawMode::ClipRect
+                ? scene.clipLines(rect) : scene.clipLines(vertices);
+            redraw();
+            clipGuide = std::move(window);
+            clipPoints.clear(); hoverPoint.reset();
+            clipMessage = L"裁剪完成，显示 " + std::to_wstring(visibleCount) + L" 条｜点击开始独立裁剪，退格恢复原图";
+            std::cout << "已从原始 " << scene.count<graphics::LineSegment>() << " 条线段独立裁剪，显示 " << visibleCount
+                      << " 条；下次裁剪仍使用原始线段。\n";
+        } catch (const std::invalid_argument& error) {
+            clipMessage = L"裁剪无效：窗口须凸且不自交；退格修改，Esc取消";
+            std::cout << "裁剪无效：" << error.what() << " 画布未改变，可撤回修改。\n";
+        } catch (const std::length_error& error) {
+            clipMessage = L"裁剪超过限制：画布未改变，退格修改";
+            std::cout << "裁剪超过限制：" << error.what() << " 画布未改变。\n";
+        }
+        refreshPreview();
+    };
+    const auto finishDraft = [&] {
+        if (isClipMode()) finishClip();
+        else finishPolygon();
+    };
+    const auto undoDraftPoint = [&] {
+        if (mode == DrawMode::Arc) {
+            arcTool.undo(); hoverPoint.reset(); arcMessage.clear(); refreshPreview(); return;
+        }
+        if (!isClipMode()) { undoPolygonPoint(); return; }
+        if (!clipPoints.empty()) clipPoints.pop_back();
+        else if (scene.hasClipping()) {
+            scene.clearClipping(); redraw(); clipGuide.clear();
+        }
+        hoverPoint.reset();
+        clipMessage.clear();
+        refreshPreview();
+    };
+
     const auto selectMode = [&](DrawMode selected) {
         if (selected == mode) return; // 重选当前工具不丢失已选起点。
         mode = selected;
@@ -465,37 +538,122 @@ int main() {
               : mode == DrawMode::Arc ? "圆心角圆弧"
               : mode == DrawMode::Arc3 ? "三点圆弧"
               : mode == DrawMode::Polygon ? "多边形"
-              : "区域填充")
+              : mode == DrawMode::Fill ? "区域填充"
+              : mode == DrawMode::ClipRect ? "矩形裁剪"
+              : mode == DrawMode::Select ? "选择图形" : "凸多边形裁剪")
           << "模式。\n";
     };
 
+    std::wstring fillMessage;
+    const auto fillRegion = [&](graphics::Point seed) {
+        try {
+            auto filledCanvas = canvas;
+            const auto filled = graphics::scanlineFill(filledCanvas, seed, currentFill.color, {&fillBoundary, true});
+            if (filled) {
+                graphics::RegionFill layer{seed, currentFill.color, {}};
+                for (int y = 0; y < canvas.height(); ++y) {
+                    int x = 0;
+                    while (x < canvas.width()) {
+                        const auto changed = [&](int xx) {
+                            const auto i = static_cast<std::size_t>(y) * canvas.width() + xx;
+                            return canvas.pixels()[i] != filledCanvas.pixels()[i];
+                        };
+                        while (x < canvas.width() && !changed(x)) ++x;
+                        const int start = x;
+                        while (x < canvas.width() && changed(x)) ++x;
+                        if (start < x) layer.spans.push_back({y, start, x});
+                    }
+                }
+                scene.add(std::move(layer));
+                redraw();
+            }
+            fillMessage = filled ? L"填充完成" : L"请点击区域内部；边界或同色区域不改写";
+            std::cout << "扫描线种子填充已改写 " << filled << " 个像素。\n";
+        } catch (const std::invalid_argument& error) {
+            fillMessage = L"区域未闭合，请点击封闭区域内部";
+            std::cout << "填充无效：" << error.what() << " 画布未改变。\n";
+        }
+    };
+
+    const auto undoEdit = [&] {
+        if (document.undo()) { cancelTools(); redraw(); refreshPreview(); }
+    };
+    const auto redoEdit = [&] {
+        if (document.redo()) { cancelTools(); redraw(); refreshPreview(); }
+    };
     const auto handleInput = [&](const std::string& input) {
+        if (input == "undoedit") { undoEdit(); return true; }
+        if (input == "redo") { redoEdit(); return true; }
         if (input == "q" || input == "Q") return false;
         if (input == "m" || input == "M") {
            selectMode(mode == DrawMode::Line ? DrawMode::Arc
          : mode == DrawMode::Arc ? DrawMode::Arc3
          : mode == DrawMode::Arc3 ? DrawMode::Polygon
          : mode == DrawMode::Polygon ? DrawMode::Fill
+         : mode == DrawMode::Fill ? DrawMode::ClipRect
+         : mode == DrawMode::ClipRect ? DrawMode::ClipConvex
                                      : DrawMode::Line);
             return true;
         }
         if (input == "c" || input == "C") {
-            lines.clear(); arcs.clear();
-            arcsByEndpoints.clear(); arcsThroughThree.clear();
-            polygons.clear();
-            degenerateClipWindows.clear();
-            canvas.clear();
+            scene.clear(); redraw();
+            fillMessage.clear();
             cancelTools();
             std::cout << "已清空画布和图形数据。\n";
             return true;
         }
 
-        if (input == "poly") { selectMode(DrawMode::Polygon); return true; }
-        if ((input.empty() || input == "done") && mode == DrawMode::Polygon) {
-            finishPolygon(); return true;
+        if (input == "select") { selectMode(DrawMode::Select); refreshPreview(); return true; }
+        if (input == "unselect") { scene.clearSelection(); refreshPreview(); return true; }
+        if (input == "objects") {
+            std::cout << "场景对象 " << scene.objects().size() << " 个（按绘制顺序）：\n";
+            for (const auto& object : scene.objects()) {
+                const bool selected = std::find(scene.selection().begin(), scene.selection().end(), object.id) != scene.selection().end();
+                std::cout << "#" << object.id << " " << graphics::Scene::typeName(object.geometry)
+                          << (selected ? " [已选]" : "") << '\n';
+            }
+            return true;
         }
-        if (input == "undo" && mode == DrawMode::Polygon) {
-            undoPolygonPoint(); return true;
+        if (input.rfind("select ", 0) == 0) {
+            try {
+                std::istringstream stream(input.substr(7));
+                std::vector<graphics::ObjectId> ids;
+                std::string token;
+                while (stream >> token) {
+                    if (token.empty() || token.find_first_not_of("0123456789") != std::string::npos)
+                        throw std::invalid_argument("ID 必须是正整数");
+                    ids.push_back(std::stoull(token));
+                }
+                if (ids.empty()) throw std::invalid_argument("请提供对象 ID");
+                scene.select(ids); selectMode(DrawMode::Select); refreshPreview();
+                std::cout << "已选中 " << scene.selection().size() << " 个图形。\n";
+            } catch (const std::exception& error) {
+                std::cout << "选择无效：" << error.what() << "；原选择保留。\n";
+            }
+            return true;
+        }
+        if (input == "redraw") {
+            scene.rebuild(); redraw(); refreshPreview();
+            std::cout << "已从场景对象重建画布，保留当前裁剪结果。\n";
+            return true;
+        }
+        if (input == "restore") {
+            scene.clearClipping(); redraw(); cancelTools(); refreshPreview();
+            std::cout << "已恢复原始未裁剪图形。\n";
+            return true;
+        }
+        if (input == "line") { selectMode(DrawMode::Line); return true; }
+        if (input == "arc") { selectMode(DrawMode::Arc); return true; }
+        if (input == "arc3") { selectMode(DrawMode::Arc3); return true; }
+        if (input == "region") { selectMode(DrawMode::Fill); return true; }
+        if (input == "clip") { selectMode(DrawMode::ClipRect); return true; }
+        if (input == "clipc") { selectMode(DrawMode::ClipConvex); return true; }
+        if (input == "poly") { selectMode(DrawMode::Polygon); return true; }
+        if ((input.empty() || input == "done") && (mode == DrawMode::Polygon || isClipMode())) {
+            finishDraft(); return true;
+        }
+        if (input == "undo" && (mode == DrawMode::Polygon || mode == DrawMode::Arc || isClipMode())) {
+            undoDraftPoint(); return true;
         }
         if (input.rfind("poly ", 0) == 0) {
             graphics::Polygon polygon;
@@ -518,9 +676,7 @@ int main() {
                 if (!stream.eof()) {
                     std::cout << "输入无效：flood 只接受 x y 两个整数。\n";
                 } else {
-                    const std::size_t filled =
-                        graphics::scanlineFill(canvas, seed, currentFill.color);
-                    std::cout << "扫描线种子填充已改写 " << filled << " 个像素。\n";
+                    fillRegion(seed);
                 }
             }
             return true;
@@ -681,15 +837,23 @@ int main() {
                 std::cout << "输入无效：圆弧模式需要 x y 半径 起始角度和终点角度。\n";
             } else {
                 arc.stroke = currentStyle;
-                if (submitArc(arc)) { arcTool.cancel(); }
+                if (submitArc(arc)) {
+                    arcTool.cancel();
+                    arcMessage.clear();
+                    hoverPoint.reset();
+                }
             }
         } else if (mode == DrawMode::Arc3) {
             std::cout << "三点圆弧模式请用鼠标依次点击起点、终点、弧上一点；"
                          "键盘请输入 a3 x1 y1 x2 y2 x3 y3。\n";
+        } else if (mode == DrawMode::Select) {
+            std::cout << "选择模式：单击图形；Shift+单击多选；objects 查看 ID，select ID... 指定选择。\n";
         } else if (mode == DrawMode::Fill) {
             std::cout << "区域填充模式：左键点击要填充的区域；"
                         "键盘请输入 flood x y。\n";
-        }else {
+        } else if (isClipMode()) {
+            std::cout << "裁剪模式：选窗口裁剪已有线段；矩形拖拽或点两个对角，凸多边形Enter完成。\n";
+        } else {
             std::cout << "多边形模式：左键逐点输入，Enter或done闭合，Backspace或undo撤回；"
                          "键盘请输入 poly x1 y1 x2 y2 x3 y3 ...。\n";
         }
@@ -701,14 +865,36 @@ int main() {
         platform::WindowCallbacks callbacks;
         callbacks.onInput = [&](const std::string& input) {
             const bool keepRunning = handleInput(input);
-            refreshPolygonPreview();
+            document.commit(input == "c" || input == "C" ? "清空画布" : "键盘操作");
+            refreshPreview();
             if (keepRunning) std::cout << "> " << std::flush;
             return keepRunning;
         };
 
         callbacks.onCanvasClick = [&](graphics::Point point) {
             std::cout << '\n';
-            if (mode == DrawMode::Line) {
+            if (mode == DrawMode::Select) {
+                scene.selectAt(point); refreshPreview();
+                std::cout << "已选中 " << scene.selection().size() << " 个图形；Shift+单击可增减选择。\n";
+            } else if (isClipMode()) {
+                if (point.x < 0 || point.y < 0 || point.x >= canvas.width() || point.y >= canvas.height()) return;
+                if ((scene.count<graphics::LineSegment>() == 0)) {
+                    clipMessage = L"请先用直线工具绘制线段";
+                } else if (mode == DrawMode::ClipConvex && clipPoints.size() >= 3
+                    && std::abs(point.x - clipPoints[0].x) <= 4
+                    && std::abs(point.y - clipPoints[0].y) <= 4) {
+                    hoverPoint.reset(); finishClip();
+                } else if (mode == DrawMode::ClipConvex && std::any_of(clipPoints.begin(), clipPoints.end(), [&](auto vertex) {
+                    return std::abs(point.x - vertex.x) <= 4 && std::abs(point.y - vertex.y) <= 4;
+                })) {
+                    clipMessage = L"该顶点已选，请点击其他位置；至少三个不同顶点后按Enter";
+                } else if (clipPoints.size() < (mode == DrawMode::ClipRect ? 2u : graphics::kMaxPolygonVertices)) {
+                    if (clipPoints.empty()) clipGuide.clear();
+                    clipPoints.push_back(point); hoverPoint.reset(); clipMessage.clear();
+                    if (mode == DrawMode::ClipRect && clipPoints.size() == 2) finishClip();
+                    else refreshPreview();
+                }
+            } else if (mode == DrawMode::Line) {
                 const auto line = lineTool.click(point);
                 if (line) {
                     graphics::LineSegment styled = *line;
@@ -718,18 +904,26 @@ int main() {
                     std::cout << "已选择起点，请选择终点；右键取消。\n";
                 }
             } else if (mode == DrawMode::Arc) {
-                const auto arc = arcTool.click(point);
+                // Keep the draft until both geometry and drawing succeed.
+                auto candidate = arcTool;
+                const auto previousState = arcTool.state();
+                const auto arc = candidate.click(point);
                 if (arc) {
-                    graphics::ArcSegment styled = *arc;
+                    auto styled = *arc;
                     styled.stroke = currentStyle;
-                    submitArc(styled);
-                } else if (arcTool.state() == interaction::ArcTool::State::HaveCenter) {
-                    std::cout << "已选择圆心，请选择圆弧起点。\n";
-                } else if (arcTool.state() == interaction::ArcTool::State::HaveStart) {
-                    std::cout << "已选择圆弧起点，请选择圆弧终点。\n";
+                    if (submitArc(styled)) {
+                        arcTool = candidate;
+                        arcMessage = L"圆弧已绘制；左键选择下一圆心";
+                    } else arcMessage = L"绘制失败，已保留选点；请调整样式或重新选择终点";
+                } else if (candidate.state() == previousState) {
+                    arcMessage = previousState == interaction::ArcTool::State::HaveCenter
+                        ? L"起点不能与圆心重合或半径超限，请重新选择起点"
+                        : L"终点方向不能与圆心重合，请重新选择终点";
                 } else {
-                    std::cout << "选点无效：圆弧起点和终点方向不能与圆心重合，请重新选点。\n";
+                    arcTool = candidate;
+                    arcMessage.clear();
                 }
+                hoverPoint.reset(); refreshPreview();
             } else if (mode == DrawMode::Arc3) {
                 const auto arc = arc3Tool.click(point);
                 if (arc) {
@@ -741,21 +935,15 @@ int main() {
                 } else if (arc3Tool.state() == interaction::Arc3Tool::State::HaveEnd) {
                     std::cout << "已选择终点，请点击圆弧要经过的一点。\n";
                 }
-            }  else if (mode == DrawMode::Fill) {
-                    const std::size_t filled =
-                        graphics::scanlineFill(canvas, point, currentFill.color);
-                    if (filled == 0) {
-                        std::cout << "填充无效：起点越界，或该点颜色与填充色相同。\n";
-                    } else {
-                        std::cout << "扫描线种子填充已改写 " << filled << " 个像素。\n";
-                    }
-                }else {
+            } else if (mode == DrawMode::Fill) {
+                fillRegion(point);
+            } else {
                 try {
                     auto candidate = polygonTool;
                     candidate.click(point);
                     (void)graphics::rasterizePolygonPath(candidate.vertices(), false);
                     polygonTool = std::move(candidate);
-                    refreshPolygonPreview();
+                    refreshPreview();
                     std::cout << "已选择第 " << polygonTool.vertices().size()
                               << " 个顶点；Enter闭合，Backspace撤回，右键或Esc取消。\n";
                 } catch (const std::invalid_argument& error) {
@@ -767,18 +955,62 @@ int main() {
             std::cout << "> " << std::flush;
         };
 
+        callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
+            if (mode == DrawMode::Select) {
+                scene.selectAt(point, shift); refreshPreview();
+                std::cout << "已选中 " << scene.selection().size() << " 个图形。\n> " << std::flush;
+            } else click(point);
+        };
+        callbacks.onCanvasDoubleClick = [&](graphics::Point) {
+            if (mode == DrawMode::Arc) return true; // Ignore the second press at the same location.
+            if (!isClipMode()) return false;
+            // The first click already added the last vertex (or closed at the
+            // first vertex). Never turn the second click into a new draft.
+            if (mode == DrawMode::ClipConvex && !clipPoints.empty()) finishClip();
+            return true;
+        };
+        callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
+            if (mode == DrawMode::Arc) {
+                hoverPoint = point; refreshPreview(); return;
+            }
+            if (!isClipMode() || clipPoints.empty()) return;
+            hoverPoint = point;
+            refreshPreview();
+        };
+        callbacks.onCanvasRelease = [&](graphics::Point point) {
+            if (mode != DrawMode::ClipRect || clipPoints.size() != 1) return;
+            const auto first = clipPoints.front();
+            if (std::abs(point.x - first.x) <= 3 && std::abs(point.y - first.y) <= 3) return;
+            clipPoints.push_back(point); hoverPoint.reset(); finishClip();
+        };
         callbacks.onCancel = [&] {
             cancelTools();
+            if (mode == DrawMode::Select) scene.clearSelection();
             std::cout << "\n已取消当前选点。\n> " << std::flush;
         };
 
-        callbacks.onFinish = [&] { finishPolygon(); std::cout << "> " << std::flush; };
-        callbacks.onUndoPoint = [&] { undoPolygonPoint(); std::cout << "> " << std::flush; };
+        callbacks.onFinish = [&] { finishDraft(); std::cout << "> " << std::flush; };
+        callbacks.onUndoPoint = [&] { undoDraftPoint(); std::cout << "> " << std::flush; };
         callbacks.displayCanvas = [&]() -> const graphics::Canvas& {
-            return polygonPreview ? *polygonPreview : canvas;
+            return draftPreview ? *draftPreview : canvas;
         };
 
         callbacks.title = [&] {
+            if (mode == DrawMode::Select) {
+                std::wstring title = L"选择图形｜已选 " + std::to_wstring(scene.selection().size()) + L" 个";
+                for (auto id : scene.selection()) title += L" #" + std::to_wstring(id);
+                return title + L"｜Shift+单击多选，Esc清除选择";
+            }
+            if (isClipMode()) {
+                const std::wstring prefix = mode == DrawMode::ClipRect
+                    ? L"图形学实验二｜矩形裁剪｜" : L"图形学实验二｜凸多边形裁剪｜";
+                if ((scene.count<graphics::LineSegment>() == 0)) return prefix + L"请先用直线工具绘制线段";
+                if (!clipMessage.empty()) return prefix + clipMessage;
+                if (mode == DrawMode::ClipRect)
+                    return prefix + (clipPoints.empty() ? L"拖出窗口或点击两个对角，裁剪已有线段" : L"选择对角，裁剪已有线段");
+                return prefix + L"窗口已选 " + std::to_wstring(clipPoints.size())
+                    + L" 点｜沿边界选点，Enter或点击首顶点裁剪已有线段";
+            }
             if (mode == DrawMode::Polygon) {
                 return std::wstring(L"图形学实验二｜多边形模式｜已选 ")
                     + std::to_wstring(polygonTool.vertices().size())
@@ -786,7 +1018,8 @@ int main() {
                     + L"Enter闭合，Backspace撤回";
             }
             if (mode == DrawMode::Fill) {
-                return std::wstring(L"图形学实验二｜区域填充｜左键点击要填充的区域");
+                return std::wstring(L"图形学实验二｜区域填充｜")
+                    + (fillMessage.empty() ? L"左键点击封闭区域内部" : fillMessage);
             }
             if (mode == DrawMode::Line) {
                 if (lineTool.start()) {
@@ -798,13 +1031,14 @@ int main() {
                 return std::wstring(L"图形学实验一｜直线模式｜左键选择起点");
             }
             if (mode == DrawMode::Arc) {
+                if (!arcMessage.empty()) return std::wstring(L"图形学实验一｜圆弧模式｜") + arcMessage;
                 switch (arcTool.state()) {
                 case interaction::ArcTool::State::Idle:
                     return std::wstring(L"图形学实验一｜圆弧模式｜左键选择圆心");
                 case interaction::ArcTool::State::HaveCenter:
-                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧起点");
+                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧起点（移动鼠标预览半径）");
                 case interaction::ArcTool::State::HaveStart:
-                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧终点");
+                    return std::wstring(L"图形学实验一｜圆弧模式｜请选择圆弧终点方向（逆时针），第三次点击完成");
                 }
             }
 
@@ -821,17 +1055,94 @@ int main() {
 
         callbacks.tools = {
             {static_cast<int>(DrawMode::Line), L"直线", L"依次点击起点、终点。"},
-            {static_cast<int>(DrawMode::Arc), L"圆心角圆弧", L"依次点击圆心、起点、终点方向。"},
+            {static_cast<int>(DrawMode::Arc), L"圆心角圆弧", L"依次单击圆心、起点、\n终点方向，逆时针画弧。\n移动预览，退格撤回。"},
             {static_cast<int>(DrawMode::Arc3), L"三点圆弧", L"依次点击起点、终点、弧上一点。"},
             {static_cast<int>(DrawMode::Polygon), L"多边形", L"左键选点，回车闭合\n退格撤回，Esc取消\n填充设置见控制台"},
             {static_cast<int>(DrawMode::Fill), L"区域填充",
- L"左键点击目标区域，\n按当前填充色做 4-连通扫描线填充。\n可用 fillrgb r g b 修改填充色。"},
+ L"点击封闭区域内部。\n边界受保护，未闭合\n区域不填色。"},
+            {static_cast<int>(DrawMode::ClipRect), L"矩形裁剪",
+             L"先画线，再拖出窗口\n或点击两个对角。\n裁剪已有线段，Esc取消。"},
+            {static_cast<int>(DrawMode::ClipConvex), L"凸多边形裁剪",
+             L"沿边界选至少3个点，\n回车/双击完成。每次\n独立裁剪原线段。"},
         };
+        callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择，\n空白处或Esc取消。"});
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
-            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Fill)) return;
+            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Select)) return;
             selectMode(static_cast<DrawMode>(id));
+            refreshPreview();
             std::cout << "> " << std::flush;
+        };
+
+        // Only completed scene edits enter history. Pointer movement, tool
+        // selection, invalid input and cancelled drafts leave redo intact.
+        const auto recorded = [&](auto action, std::string label) {
+            return [&, action, label](auto... args) {
+                action(args...);
+                document.commit(label);
+            };
+        };
+        callbacks.onCanvasClick = recorded(callbacks.onCanvasClick, "绘图或填充");
+        callbacks.onCanvasModifiedClick = recorded(callbacks.onCanvasModifiedClick, "绘图或填充");
+        callbacks.onCanvasRelease = recorded(callbacks.onCanvasRelease, "裁剪");
+        callbacks.onFinish = recorded(callbacks.onFinish, "完成图形或裁剪");
+        callbacks.onUndoPoint = recorded(callbacks.onUndoPoint, "恢复裁剪");
+        const auto doubleClick = callbacks.onCanvasDoubleClick;
+        callbacks.onCanvasDoubleClick = [&, doubleClick](graphics::Point point) {
+            const bool handled = doubleClick(point);
+            document.commit("完成裁剪"); return handled;
+        };
+        callbacks.documentState = [&] {
+            platform::DocumentMenuState state{document.dirty(), document.canUndo(), document.canRedo(),
+                document.path(), document.undoLabel(), document.redoLabel(), currentStyle, currentFill.color};
+            bool haveStroke = false, haveFill = false;
+            const auto sameColor = [](graphics::Color a, graphics::Color b) {
+                return a.red == b.red && a.green == b.green && a.blue == b.blue;
+            };
+            const auto considerFill = [&](graphics::Color color) {
+                if (haveFill) state.mixedFill |= !sameColor(state.fillColor, color);
+                else { state.fillColor = color; haveFill = true; }
+            };
+            if (mode == DrawMode::Select) for (auto id : scene.selection()) {
+                const auto* object = scene.find(id);
+                if (!object) continue;
+                std::visit([&](const auto& shape) {
+                    using T = std::decay_t<decltype(shape)>;
+                    if constexpr (std::is_same_v<T, graphics::RegionFill>) considerFill(shape.color);
+                    else {
+                        if (haveStroke) {
+                            state.mixedColor |= !sameColor(state.stroke.color, shape.stroke.color);
+                            state.mixedWidth |= state.stroke.width != shape.stroke.width;
+                            state.mixedLineStyle |= state.stroke.lineStyle != shape.stroke.lineStyle;
+                        } else { state.stroke = shape.stroke; haveStroke = true; }
+                        if constexpr (std::is_same_v<T, graphics::Polygon>) considerFill(shape.fill.color);
+                    }
+                }, object->geometry);
+            }
+            return state;
+        };
+        callbacks.onUndoEdit = undoEdit;
+        callbacks.onRedoEdit = redoEdit;
+        callbacks.onNewDocument = [&] {
+            document.newDocument(); cancelTools(); mode = DrawMode::Line;
+            fillMessage.clear(); redraw(); refreshPreview();
+        };
+        callbacks.onOpenDocument = [&](const std::string& path) {
+            document.open(path); cancelTools(); mode = DrawMode::Line;
+            fillMessage.clear(); redraw(); refreshPreview();
+        };
+        callbacks.onSaveDocument = [&](const std::string& path) { document.save(path); };
+        callbacks.onStrokeColor = [&](graphics::Color color) {
+            document.setStrokeColor(color, mode == DrawMode::Select); redraw(); refreshPreview();
+        };
+        callbacks.onFillColor = [&](graphics::Color color) {
+            document.setFillColor(color, mode == DrawMode::Select); redraw(); refreshPreview();
+        };
+        callbacks.onStrokeWidth = [&](int width) {
+            document.setWidth(width, mode == DrawMode::Select); redraw(); refreshPreview();
+        };
+        callbacks.onLineStyle = [&](graphics::LineStyle style) {
+            document.setLineStyle(style, mode == DrawMode::Select); redraw(); refreshPreview();
         };
 
         platform::runCanvasWindow(canvas, std::move(callbacks));
@@ -840,9 +1151,9 @@ int main() {
         return 1;
     }
 
-    std::cout << "退出时共有 " << lines.size() << " 条线段、"
-              << arcs.size() + arcsByEndpoints.size() + arcsThroughThree.size()
-              << " 条圆弧、" << polygons.size() << " 个多边形。\n";
-    if (!degenerateClipWindows.empty())
-        std::cout << "另有 " << degenerateClipWindows.size() << " 个退化裁剪窗口。\n";
+    std::cout << "退出时共有 " << scene.count<graphics::LineSegment>() << " 条线段、"
+              << scene.count<graphics::ArcSegment>() + scene.count<graphics::ArcByEndpoints>() + scene.count<graphics::ArcThroughThreePoints>()
+              << " 条圆弧、" << polygonCount() << " 个多边形。\n";
+    if (degenerateCount() != 0)
+        std::cout << "另有 " << degenerateCount() << " 个退化裁剪窗口。\n";
 }

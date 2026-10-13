@@ -19,6 +19,9 @@ public:
     std::optional<graphics::Point> startPoint() const { return startPoint_; }
 
     std::optional<graphics::ArcSegment> click(graphics::Point point);
+    // Preview never consumes selections. Invalid points preserve current state.
+    std::optional<graphics::ArcSegment> preview(graphics::Point point) const;
+    void undo();
     void cancel();
 
 private:

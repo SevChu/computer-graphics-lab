@@ -36,7 +36,7 @@ invalid = run("\n".join([
     "w 0", "w 102", "w 2 extra", "rgb 256 0 0", "ls dots", "a2 1 2",
     "a2 0 0 30 0 10 1", "a2 10 10 10 10 10 1", "a2 0 0 10 0 10 0",
     "a3 0 0 10 0 20 0", "0 0 100000 0", "m", "400 300 60001 0 0",
-    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m", "m", "m",
+    "2147483647 0 10 0 0", "400 300 10 0 1e309", "m", "m", "m", "m", "m", "m",
     "w 5", "2147483647 0 2147483647 0", "10 10 10 10", "q", "",
 ]))
 for expected in ["输入无效", "两点圆弧无解", "三点圆弧无解", "线段过长",
@@ -94,7 +94,7 @@ seed_fill = run("\n".join([
 ]))
 assert seed_fill.count("扫描线种子填充已改写 361 个像素") == 2, seed_fill
 assert seed_fill.count("扫描线种子填充已改写 0 个像素") == 3, seed_fill
-assert "扫描线种子填充已改写 480000 个像素" in seed_fill, seed_fill
+assert "区域未闭合" in seed_fill and "480000 个像素" not in seed_fill, seed_fill
 assert "flood 需要 x y 两个整数" in seed_fill and "flood 只接受 x y 两个整数" in seed_fill, seed_fill
 assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in seed_fill, seed_fill
 print("Seed fill command integration passed: recolor, no-op, bounds, invalid input and clear.")
@@ -158,3 +158,9 @@ assert "退出时共有 0 条线段、0 条圆弧、0 个多边形" in run("")
 assert "退出时共有 1 条线段、0 条圆弧" in run("x" * 5000 + "\r\n20 20 80 40\r\nq\r\n")
 assert "退出时共有 0 条线段、0 条圆弧" in run("q\n20 20 80 40\n")
 print("Input lifecycle passed: empty EOF, oversized-line recovery, CRLF and immediate quit.")
+
+scene = run("100 100 200 100\n100 200 200 200\nobjects\nselect 1 2\nobjects\nredraw\nselect 9999\nobjects\nunselect\nrestore\nc\nline\n100 100 200 100\nobjects\nq\n")
+assert "#1 直线 [已选]" in scene and "#2 直线 [已选]" in scene, scene
+assert "选择无效" in scene and "已从场景对象重建画布" in scene, scene
+assert "#3 直线" in scene and "退出时共有 1 条线段、0 条圆弧" in scene, scene
+print("Scene command integration passed: stable IDs, multi-selection, redraw, restore and clear.")

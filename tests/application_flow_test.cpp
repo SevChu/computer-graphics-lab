@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 5, "sidebar must expose all five tools");
+    expect(cb.tools.size() == 8, "sidebar must expose seven drawing tools and selection");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -29,6 +29,10 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     expect(cb.selectedTool() == cb.tools[3].id, "cycle must include polygon");
     cb.onInput("m");
     expect(cb.selectedTool() == cb.tools[4].id, "cycle must include seed fill");
+    cb.onInput("m");
+    expect(cb.selectedTool() == cb.tools[5].id, "cycle must include rectangle clipping");
+    cb.onInput("m");
+    expect(cb.selectedTool() == cb.tools[6].id, "cycle must include convex clipping");
     cb.onInput("m");
     expect(cb.selectedTool() == lineId, "keyboard mode cycling must update sidebar state");
     cb.onToolSelected(-1);
@@ -45,8 +49,8 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
            "panel and out-of-canvas clicks must not draw");
 
     cb.onInput("poly 300 300 340 300 340 340 300 340");
-    expect(pixel(320,320) == 0xB4D2FA && pixel(300,320) == 0,
-           "default fill must be light blue with black outline drawn last");
+    expect(pixel(320,320) == 0xFFFFFF && pixel(300,320) == 0,
+           "default polygon must draw only its outline for a separate seed fill");
     clear();
 
     expect(cb.onInput("rgb 200 30 40"), "color command must keep running");
@@ -74,6 +78,35 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onCanvasClick({100, 80});
     expect(pixel(120, 100) == 0x1E963C && pixel(100, 80) == 0x1E963C,
            "mouse midpoint arc must appear in the correct quadrant");
+    cb.onCanvasClick({300,300});
+    expect(cb.onCanvasDoubleClick({300,300}), "arc double click must not count as radius selection");
+    expect(titleHas(L"请选择圆弧起点"), "double-click center retains one selected point");
+    cb.onCanvasMove(graphics::Point{320,300});
+    expect(cb.displayCanvas().pixels()[300*800+320] == 0x326EDC && pixel(320,300) == 0xFFFFFF,
+           "radius preview must be visible without committing pixels");
+    cb.onCanvasClick({300,300});
+    expect(titleHas(L"起点不能与圆心重合"), "repeated center reports error without consuming selection");
+    cb.onCanvasClick({320,300}); cb.onCanvasMove(graphics::Point{300,280});
+    expect(cb.displayCanvas().pixels()[280*800+300] == 0x326EDC && pixel(300,280) == 0xFFFFFF,
+           "third-point preview shows the actual counterclockwise arc");
+    cb.onCanvasClick({300,300});
+    expect(titleHas(L"终点方向不能与圆心重合"), "bad third click must retain center and start");
+    cb.onCanvasClick({300,280});
+    expect(pixel(320,300) == 0x1E963C && pixel(300,280) == 0x1E963C
+           && cb.displayCanvas().pixels() == canvas.pixels(),
+           "valid replacement third click commits arc and removes preview");
+    cb.onCanvasDoubleClick({300,280});
+    expect(titleHas(L"圆弧已绘制"), "second completion press must not create a phantom center");
+    cb.onCanvasClick({400,300}); cb.onCanvasClick({430,300}); cb.onUndoPoint();
+    expect(titleHas(L"请选择圆弧起点"), "arc undo returns from end selection to radius selection");
+    cb.onInput("undo"); expect(titleHas(L"左键选择圆心"), "arc second undo clears center");
+    cb.onCanvasClick({500,500}); cb.onCanvasClick({501,499}); cb.onCanvasClick({501,498});
+    expect(pixel(501,499) == 0x1E963C, "small valid mouse arc must not silently disappear");
+    cb.onCanvasClick({550,500}); cb.onCanvasClick({550,500});
+    cb.onInput("550 500 10 0 90");
+    expect(titleHas(L"左键选择圆心") && cb.displayCanvas().pixels() == canvas.pixels(),
+           "keyboard arc clears pending mouse draft and stale validation message");
+
     cb.onCanvasClick({200, 200}); cb.onCancel();
     expect(titleHas(L"左键选择圆心"), "arc cancel must reset center");
     cb.onCanvasClick({200, 200}); cb.onToolSelected(arc3Id);
@@ -233,6 +266,198 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
            && pixel(19,50)==0xFFFFFF && pixel(81,50)==0xFFFFFF,
            "convex clipping command must draw only the visible segment");
     clear();
+    // Region filling protects geometric boundaries, including invisible dash gaps.
+    cb.onInput("fill off"); cb.onInput("ls dash"); cb.onInput("fillrgb 0 0 0");
+    cb.onInput("poly 100 100 200 100 200 200 100 200");
+    cb.onToolSelected(cb.tools[4].id); cb.onCanvasClick({150,150});
+    expect(pixel(150,150) == 0 && pixel(50,50) == 0xFFFFFF,
+           "dashed polygon must fill inside without leaking through dash gaps");
+    const auto enclosed = canvas.pixels();
+    cb.onCanvasClick({50,50});
+    expect(canvas.pixels() == enclosed && titleHas(L"区域未闭合"),
+           "clicking outside rejects the whole fill without flooding the board");
+    cb.onInput("fillrgb 30 160 90"); cb.onCanvasClick({100,100});
+    expect(canvas.pixels() == enclosed, "clicking boundary cannot recolor its connected outline");
+    cb.onCanvasClick({150,150});
+    expect(pixel(150,150) == 0x1EA05A && pixel(100,100) == 0xC81E28,
+           "refilling a region must retain the outline");
+    clear(); cb.onCanvasClick({300,300});
+    expect(std::all_of(canvas.pixels().begin(), canvas.pixels().end(), [](auto c) { return c == 0xFFFFFF; }),
+           "empty canvas must not be flood-filled by the region tool");
+    cb.onInput("ls solid");
+    cb.onToolSelected(lineId);
+    cb.onCanvasClick({100,100}); cb.onCanvasClick({200,100});
+    cb.onCanvasClick({200,100}); cb.onCanvasClick({200,200});
+    cb.onCanvasClick({200,200}); cb.onCanvasClick({100,200});
+    cb.onToolSelected(cb.tools[4].id);
+    const auto openOutline = canvas.pixels(); cb.onCanvasClick({150,150});
+    expect(canvas.pixels() == openOutline, "open three-sided region must reject fill atomically");
+    cb.onToolSelected(lineId); cb.onCanvasClick({100,200}); cb.onCanvasClick({100,100});
+    cb.onToolSelected(cb.tools[4].id); cb.onCanvasClick({150,150});
+    expect(pixel(150,150) == 0x1EA05A && pixel(50,50) == 0xFFFFFF,
+           "separate line segments forming a closed loop must support region fill");
+    clear();
+
+    // Window-first mouse interaction operates on previously saved lines.
+    const int rectId = cb.tools[5].id, convexId = cb.tools[6].id;
+    cb.onToolSelected(rectId); cb.onCanvasClick({200,150});
+    expect(titleHas(L"请先用直线工具"), "empty canvas explains that clipping requires existing lines");
+    cb.onToolSelected(lineId);
+    cb.onCanvasClick({100,300}); cb.onCanvasClick({700,300});
+    cb.onCanvasClick({400,50}); cb.onCanvasClick({400,550});
+    cb.onCanvasClick({20,20}); cb.onCanvasClick({60,20});
+    cb.onToolSelected(rectId);
+    const auto beforeWindow = canvas.pixels();
+    cb.onCanvasClick({600,450}); cb.onCanvasMove(graphics::Point{200,150});
+    expect(canvas.pixels() == beforeWindow && cb.displayCanvas().pixels() != beforeWindow,
+           "moving mouse previews window without changing existing lines");
+    cb.onToolSelected(rectId);
+    expect(titleHas(L"选择对角"), "reselect retains window first corner");
+    cb.onUndoPoint(); expect(titleHas(L"拖出窗口"), "undo removes first corner");
+    cb.onCanvasClick({600,450}); cb.onCanvasClick({200,150});
+    expect(pixel(200,300) == 0xC81E28 && pixel(600,300) == 0xC81E28
+           && pixel(199,300) == 0xFFFFFF && pixel(601,300) == 0xFFFFFF
+           && pixel(400,150) == 0xC81E28 && pixel(400,450) == 0xC81E28
+           && pixel(400,149) == 0xFFFFFF && pixel(30,20) == 0xFFFFFF,
+           "rectangle crops every saved line, deleting outside segments without leftovers");
+    const auto firstClip = canvas.pixels();
+    cb.onCanvasClick({300,200}); cb.onCanvasMove(graphics::Point{500,400}); cb.onCancel();
+    expect(canvas.pixels() == firstClip && cb.displayCanvas().pixels() == firstClip,
+           "cancel removes window preview and guide without undoing committed pixels");
+    cb.onCanvasClick({300,200}); cb.onCanvasRelease({300,200});
+    expect(canvas.pixels() == firstClip, "ordinary mouse release must not complete a zero-size window");
+    cb.onCanvasMove(graphics::Point{500,400}); cb.onCanvasRelease({500,400});
+    expect(pixel(300,300) == 0xC81E28 && pixel(299,300) == 0xFFFFFF
+           && pixel(400,200) == 0xC81E28 && pixel(400,199) == 0xFFFFFF,
+           "drag release crops previously clipped lines with the new window");
+    clear();
+    cb.onToolSelected(lineId); cb.onCanvasClick({100,300}); cb.onCanvasClick({700,300});
+    cb.onInput("clipc");
+    cb.onCanvasClick({400,100}); cb.onCanvasClick({700,500});
+    cb.onCanvasMove(graphics::Point{100,500}); cb.onFinish();
+    expect(titleHas(L"窗口已选 2 点") && titleHas(L"还需点击 1") && pixel(100,300) == 0xC81E28,
+           "premature Enter preserves original line and draft");
+    cb.onCanvasClick({100,500}); cb.onFinish();
+    expect(pixel(250,300) == 0xC81E28 && pixel(550,300) == 0xC81E28
+           && pixel(249,300) == 0xFFFFFF && pixel(551,300) == 0xFFFFFF,
+           "Enter clips existing line against the mouse triangle");
+    // A second convex clip must work without changing tools, in reverse winding.
+    cb.onCanvasClick({300,100}); cb.onCanvasClick({300,500});
+    cb.onCanvasClick({500,500}); cb.onCanvasClick({500,100}); cb.onFinish();
+    expect(pixel(300,300) == 0xC81E28 && pixel(500,300) == 0xC81E28
+           && pixel(299,300) == 0xFFFFFF && pixel(501,300) == 0xFFFFFF,
+           "second convex clip in the same tool must produce the new window result");
+    // Accidental repeated click on the most recent vertex must not poison a draft.
+    cb.onCanvasClick({350,100}); cb.onCanvasClick({450,100});
+    cb.onCanvasClick({450,100});
+    cb.onCanvasClick({450,500}); cb.onCanvasClick({350,500}); cb.onFinish();
+    expect(pixel(350,300) == 0xC81E28 && pixel(450,300) == 0xC81E28
+           && pixel(349,300) == 0xFFFFFF && pixel(451,300) == 0xFFFFFF,
+           "duplicate click must not prevent a third convex clip");
+    // Independent windows must recover source portions outside previous results.
+    cb.onCanvasClick({100,100}); cb.onCanvasClick({200,100});
+    cb.onCanvasClick({200,500}); cb.onCanvasClick({100,500}); cb.onFinish();
+    expect(pixel(100,300) == 0xC81E28 && pixel(200,300) == 0xC81E28
+           && pixel(201,300) == 0xFFFFFF && pixel(400,300) == 0xFFFFFF,
+           "disjoint next window clips original line independently of previous result");
+    cb.onCanvasClick({10,10}); cb.onCanvasClick({30,10}); cb.onCanvasClick({30,30}); cb.onFinish();
+    expect(titleHas(L"显示 0 条") && !titleHas(L"请先用直线工具")
+           && std::all_of(canvas.pixels().begin(), canvas.pixels().end(), [](auto c) { return c == 0xFFFFFF; }),
+           "rejecting every line must preserve sources and allow another clip");
+    cb.onCanvasClick({600,100}); cb.onCanvasClick({680,100});
+    cb.onCanvasClick({680,500}); cb.onCanvasClick({600,500});
+    expect(cb.onCanvasDoubleClick({600,500}), "convex double click must be consumed");
+    expect(pixel(600,300) == 0xC81E28 && pixel(680,300) == 0xC81E28 && titleHas(L"裁剪完成"),
+           "double-click completion after an empty result must clip original sources");
+    cb.onCanvasDoubleClick({600,500});
+    expect(titleHas(L"裁剪完成"), "second close click must not start an accidental new draft");
+    cb.onUndoPoint();
+    expect(pixel(100,300) == 0xC81E28 && pixel(700,300) == 0xC81E28,
+           "undo without a draft restores original uncut lines");
+    clear();
+    cb.onToolSelected(lineId); cb.onCanvasClick({50,200}); cb.onCanvasClick({450,200});
+    cb.onToolSelected(convexId);
+    cb.onCanvasClick({100,100}); cb.onCanvasClick({400,100});
+    cb.onCanvasClick({250,150}); cb.onCanvasClick({400,400}); cb.onCanvasClick({100,400});
+    const auto beforeConcave = canvas.pixels(); cb.onInput("done");
+    expect(titleHas(L"裁剪无效") && canvas.pixels() == beforeConcave,
+           "invalid window retains original lines atomically");
+    cb.onInput("undo"); cb.onUndoPoint(); cb.onUndoPoint();
+    cb.onCanvasClick({400,400}); cb.onCanvasClick({100,400}); cb.onCanvasClick({102,102});
+    expect(pixel(100,200) == 0xC81E28 && pixel(400,200) == 0xC81E28
+           && pixel(99,200) == 0xFFFFFF && pixel(401,200) == 0xFFFFFF,
+           "clicking window first vertex crops existing line after repairing invalid draft");
+    clear();
+    // Removing a line reveals fills and earlier shapes instead of white erasure.
+    cb.onInput("poly 50 50 250 50 250 250 50 250");
+    cb.onInput("flood 100 100");
+    cb.onToolSelected(lineId); cb.onCanvasClick({60,120}); cb.onCanvasClick({240,120});
+    cb.onInput("rgb 0 0 255"); // cropping must retain the original line's red style
+    cb.onToolSelected(rectId); cb.onCanvasClick({100,80}); cb.onCanvasClick({200,200});
+    expect(pixel(80,120) == 0x1EA05A && pixel(220,120) == 0x1EA05A
+           && pixel(150,120) == 0xC81E28 && pixel(50,100) == 0xC81E28,
+           "clipping preserves underlay fill, polygon boundary and original line style");
+    clear();
+    expect(titleHas(L"请先用直线工具") && cb.displayCanvas().pixels() == canvas.pixels(),
+           "clear discards scene layers, pending window and clipping guide");
+    // Scene redraw and selection work through the same callbacks on both platforms.
+    cb.onInput("line"); cb.onInput("w 1"); cb.onInput("ls solid");
+    cb.onInput("100 100 200 100"); cb.onInput("100 200 200 200");
+    const auto beforeSelection = canvas.pixels();
+    cb.onInput("select"); cb.onCanvasClick({150,100});
+    expect(titleHas(L"已选 1 个") && canvas.pixels()==beforeSelection
+           && cb.displayCanvas().pixels()!=canvas.pixels(), "selection is an overlay on immutable committed pixels");
+    const auto firstTitle = cb.title();
+    const auto idStart = firstTitle.find(L'#') + 1;
+    const auto selectedId = std::to_string(std::stoull(firstTitle.substr(idStart)));
+    cb.onCanvasModifiedClick({150,200}, true);
+    expect(titleHas(L"已选 2 个"), "Shift click adds a second object");
+    cb.onCanvasModifiedClick({150,100}, true);
+    expect(titleHas(L"已选 1 个"), "Shift click toggles an existing object off");
+    cb.onInput("select " + selectedId);
+    expect(cb.title()==firstTitle, "ID selection picks the same stable object");
+    cb.onInput("select 999999");
+    expect(cb.title()==firstTitle, "invalid ID preserves selection");
+    cb.onInput("redraw");
+    expect(canvas.pixels()==beforeSelection && titleHas(L"已选 1 个"), "rebuilding preserves selected objects and their pixels");
+    cb.onCanvasClick({500,500});
+    expect(titleHas(L"已选 0 个") && cb.displayCanvas().pixels()==canvas.pixels(), "empty click clears overlay");
+    cb.onInput("select " + selectedId); cb.onCancel();
+    expect(titleHas(L"已选 0 个") && cb.displayCanvas().pixels()==canvas.pixels(), "Esc cancels selection without removing objects");
+    cb.onInput("clip"); cb.onCanvasClick({125,50}); cb.onCanvasClick({175,250});
+    const auto clippedScene=canvas.pixels(); cb.onInput("redraw");
+    expect(canvas.pixels()==clippedScene && pixel(100,100)==0xFFFFFF, "redraw keeps current independent clipping view");
+    cb.onInput("line"); cb.onCanvasModifiedClick({300,300},false); cb.onCanvasModifiedClick({350,300},false);
+    cb.onInput("redraw");
+    expect(pixel(100,100)==0xFFFFFF && pixel(325,300)==0x0000FF, "new drawings survive redraw without restoring older clipped lines");
+    cb.onInput("restore");
+    expect(pixel(100,100)==0x0000FF && pixel(325,300)==0x0000FF, "restore recovers source lines and retains later drawings");
+    cb.onInput("select " + selectedId); clear();
+    cb.onInput("select " + selectedId);
+    expect(titleHas(L"已选 0 个"), "clear removes objects and their selection");
+    // Native menu callbacks use the same history and document state as console edits.
+    expect(bool(cb.documentState)&&bool(cb.onNewDocument)&&bool(cb.onUndoEdit)&&bool(cb.onRedoEdit), "menu callbacks must be wired");
+    cb.onNewDocument();
+    expect(!cb.documentState().dirty&&!cb.documentState().canUndo, "new document has no history or unsaved content");
+    cb.onCanvasClick({100,100});
+    expect(!cb.documentState().canUndo, "unfinished first point must not enter edit history");
+    cb.onCanvasClick({200,100}); const auto drawn=canvas.pixels();
+    expect(cb.documentState().canUndo&&cb.documentState().dirty, "completed mouse line is an undoable edit");
+    cb.onUndoEdit();
+    expect(pixel(150,100)==0xFFFFFF&&cb.documentState().canRedo&&!cb.documentState().dirty, "undo returns to clean empty document");
+    cb.onToolSelected(cb.tools[7].id); cb.onCanvasClick({500,500});cb.onInput("redraw");
+    expect(cb.documentState().canRedo, "tool switches, selection and redraw must not erase redo");
+    cb.onRedoEdit();expect(canvas.pixels()==drawn&&!cb.documentState().canRedo, "redo restores completed drawing exactly");
+    cb.onCanvasClick({150,100});cb.onStrokeColor({220,40,40});cb.onStrokeWidth(5);
+    expect(pixel(150,100)==0xDC2828&&pixel(150,102)==0xDC2828, "style menu edits selected line color and width");
+    cb.onUndoEdit();expect(pixel(150,102)==0xFFFFFF&&pixel(150,100)==0xDC2828, "undo width retains previous color edit");
+    cb.onRedoEdit();expect(pixel(150,102)==0xDC2828, "redo restores width edit");
+    cb.onLineStyle(graphics::LineStyle::Dashed);const auto dashed=canvas.pixels();
+    cb.onUndoEdit();cb.onRedoEdit();expect(canvas.pixels()==dashed, "redo restores line style");
+    cb.onUndoEdit();cb.onInput("unselect");cb.onInput("line");cb.onCanvasClick({100,200});cb.onCanvasClick({200,200});
+    expect(!cb.documentState().canRedo, "new drawing after undo branches history");
+    cb.onInput("c");cb.onUndoEdit();expect(pixel(150,200)==0xDC2828, "undo clear restores both geometry and styles");
+    cb.onRedoEdit();expect(pixel(150,200)==0xFFFFFF, "redo clear works");
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }

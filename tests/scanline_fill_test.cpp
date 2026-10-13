@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <string>
+#include <stdexcept>
 
 namespace {
 
@@ -197,9 +198,32 @@ void testFillWithExistingColors() {
     expect(sameColor(canvas.getPixel({3, 1}), kWhite), "right side stays white");
 }
 
+void testProtectedEnclosedFill() {
+    graphics::Canvas canvas(9,9), boundary(9,9);
+    for (int x = 2; x <= 6; ++x) { boundary.setPixel({x,2}, kBlack); boundary.setPixel({x,6}, kBlack); }
+    for (int y = 2; y <= 6; ++y) { boundary.setPixel({2,y}, kBlack); boundary.setPixel({6,y}, kBlack); }
+    expect(graphics::scanlineFill(canvas, {3,3}, kBlack, {&boundary, true}) == 9,
+           "mask encloses region even if visible boundary is white or dashed");
+    expect(graphics::scanlineFill(canvas, {3,3}, kRed, {&boundary, true}) == 9,
+           "fill matching boundary color must remain refillable without crossing boundary");
+    expect(graphics::scanlineFill(canvas, {2,3}, kGreen, {&boundary, true}) == 0,
+           "seed on boundary is protected");
+    const auto before = canvas.pixels();
+    bool rejected = false;
+    try { graphics::scanlineFill(canvas, {0,0}, kGreen, {&boundary, true}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    expect(rejected && canvas.pixels() == before, "open exterior must be rejected before any write");
+    boundary.setPixel({2,3}, kWhite); canvas.clear();
+    const auto blank = canvas.pixels(); rejected = false;
+    try { graphics::scanlineFill(canvas, {3,3}, kGreen, {&boundary, true}); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    expect(rejected && canvas.pixels() == blank, "single-pixel gap must reject whole fill atomically");
+}
+
 } // namespace
 
 int main() {
+    testProtectedEnclosedFill();
     testOutOfBoundsSeed();
     testSeedAlreadyFilled();
     testFillEntireCanvas();
