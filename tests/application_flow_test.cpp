@@ -458,6 +458,38 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     expect(!cb.documentState().canRedo, "new drawing after undo branches history");
     cb.onInput("c");cb.onUndoEdit();expect(pixel(150,200)==0xDC2828, "undo clear restores both geometry and styles");
     cb.onRedoEdit();expect(pixel(150,200)==0xFFFFFF, "redo clear works");
+    cb.onNewDocument();
+    expect(bool(cb.onTranslate)&&bool(cb.onTranslateTo)&&!cb.documentState().canTransform,"translation callbacks exist but empty selection disables menu");
+    cb.onInput("100 100 200 100");cb.onInput("100 200 200 200");
+    cb.onInput("select");cb.onCanvasModifiedClick({150,100},false);cb.onCanvasModifiedClick({150,200},true);
+    expect(cb.documentState().canTransform,"single and multiple selection enable transform menu");
+    const auto initialLines=canvas.pixels();
+    cb.onTranslate(20,30);
+    expect(pixel(170,130)==0&&pixel(170,230)==0&&pixel(150,100)==0xFFFFFF
+        &&cb.documentState().undoLabel=="平移","numeric translation moves all selected shapes in one edit");
+    cb.onUndoEdit();expect(canvas.pixels()==initialLines,"one undo restores entire selected group");
+    expect(cb.documentState().canRedo,"translation has a redo step");
+    cb.onTranslate(0,0);expect(cb.documentState().canRedo,"zero displacement does not discard redo");
+    cb.onTranslateTo(graphics::ReferencePointMode::Centroid);
+    expect(cb.documentState().transformActive&&!cb.documentState().canTransform&&titleHas(L"参考点 (150, 150)"),"multi-selection pivot averages object centroids");
+    cb.onCanvasMove(graphics::Point{250,250});
+    expect(canvas.pixels()==initialLines&&cb.displayCanvas().pixels()!=initialLines,"translation preview does not mutate committed pixels");
+    cb.onCancel();
+    expect(canvas.pixels()==initialLines&&titleHas(L"已选 2 个")&&cb.documentState().canRedo,"cancel keeps selection and prior redo branch");
+    cb.onTranslateTo(graphics::ReferencePointMode::Centroid);cb.onCanvasClick({250,250});
+    expect(pixel(250,200)==0&&pixel(250,300)==0&&titleHas(L"已选 2 个"),"default pivot reaches target and selection is retained");
+    cb.onUndoEdit();
+    cb.onTranslateTo(graphics::ReferencePointMode::Custom);
+    cb.onCanvasModifiedClick({20,30},false);
+    expect(cb.documentState().transformActive&&titleHas(L"参考点 (20, 30)"),"custom reference may be outside any shape");
+    cb.onCanvasMove(graphics::Point{70,80});cb.onCanvasModifiedClick({70,80},true);
+    expect(pixel(200,150)==0&&pixel(200,250)==0&&!cb.documentState().transformActive,"custom target uses common displacement, Shift does not change selection");
+    cb.onUndoEdit();expect(canvas.pixels()==initialLines,"custom reference operation is one undo step");
+    cb.onRedoEdit();const auto customMove=canvas.pixels();
+    bool rejected=false;try {cb.onTranslate(1e100,0);} catch(const std::exception&) {rejected=true;}
+    expect(rejected&&canvas.pixels()==customMove,"invalid displacement leaves entire edit unchanged");
+    cb.onTranslateTo(graphics::ReferencePointMode::Custom);cb.onToolSelected(lineId);
+    expect(!cb.documentState().transformActive&&canvas.pixels()==customMove,"tool change cancels translation draft");
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }

@@ -1963,6 +1963,7 @@
 				"B674028ED2E43F217D29686F",
 				"41B008E2981A0255CB0CF9DE",
 				"71E6D83A3489EC68EE34A0E4",
+				"6F72B875ABFE48E7AE120301",
 			);
 			"sourceTree" = "<group>";
 		};
@@ -2277,6 +2278,12 @@
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.cpp.cpp";
 			"path" = "src/document.cpp";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"6F72B875ABFE48E7AE120301" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.cpp.h";
+			"path" = "include/graphics/transform2d.hpp";
 			"sourceTree" = "SOURCE_ROOT";
 		};
 		"71E6D83A3489EC68EE34A0E4" = {

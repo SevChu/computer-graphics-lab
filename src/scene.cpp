@@ -25,6 +25,75 @@ bool fullCircle(const ArcSegment& arc) {
     const double end = std::fmod(arc.endAngleRad, tau);
     return std::fabs(std::remainder(start - end, tau)) < 1e-9;
 }
+constexpr double tau = 6.28318530717958647692;
+double positiveAngle(double angle) {
+    auto result=std::fmod(angle,tau); return result<0 ? result+tau : result;
+}
+PointD arcCentroid(PointD center, double radius, double start, double sweep) {
+    const double half=sweep/2;
+    const double factor=std::abs(half)<1e-12 ? 1 : std::sin(half)/half;
+    return {center.x+radius*factor*std::cos(start+half),
+            center.y-radius*factor*std::sin(start+half)};
+}
+PointD localCentroid(const Geometry& geometry) {
+    return std::visit([](const auto& g) -> PointD {
+        using T=std::decay_t<decltype(g)>;
+        if constexpr (std::is_same_v<T,LineSegment>)
+            return {(double(g.start.x)+g.end.x)/2,(double(g.start.y)+g.end.y)/2};
+        else if constexpr (std::is_same_v<T,ArcSegment>) {
+            if(fullCircle(g)) return {double(g.center.x),double(g.center.y)};
+            return arcCentroid({double(g.center.x),double(g.center.y)},g.radius,
+                               std::fmod(g.startAngleRad,tau),positiveAngle(std::fmod(g.endAngleRad,tau)-std::fmod(g.startAngleRad,tau)));
+        } else if constexpr (std::is_same_v<T,ArcByEndpoints>) {
+            const double dx=double(g.end.x)-g.start.x,dy=double(g.end.y)-g.start.y;
+            const double chord=std::hypot(dx,dy), half=chord/2;
+            const double h=std::sqrt(std::max(0.0,g.radius*g.radius-half*half));
+            const PointD c{(double(g.start.x)+g.end.x)/2-g.side*h*dy/chord,
+                           (double(g.start.y)+g.end.y)/2+g.side*h*dx/chord};
+            return arcCentroid(c,g.radius,std::atan2(c.y-g.start.y,g.start.x-c.x),
+                               -g.side*2*std::asin(std::min(1.0,half/g.radius)));
+        } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
+            const double ax=double(g.end.x)-g.start.x,ay=double(g.end.y)-g.start.y;
+            const double bx=double(g.through.x)-g.start.x,by=double(g.through.y)-g.start.y;
+            const double det=ax*by-ay*bx,u=(ax*ax+ay*ay)/2,v=(bx*bx+by*by)/2;
+            const PointD c{g.start.x+(u*by-ay*v)/det,g.start.y+(ax*v-u*bx)/det};
+            const double start=std::atan2(c.y-g.start.y,g.start.x-c.x);
+            double sweep=positiveAngle(std::atan2(c.y-g.end.y,g.end.x-c.x)-start);
+            if(positiveAngle(std::atan2(c.y-g.through.y,g.through.x-c.x)-start)>sweep+1e-9) sweep-=tau;
+            return arcCentroid(c,std::hypot(g.start.x-c.x,g.start.y-c.y),start,sweep);
+        } else if constexpr (std::is_same_v<T,Polygon>) {
+            // Relative coordinates avoid cancellation for a small far-away polygon.
+            const auto origin=g.vertices.front();
+            long double crossSum=0,x=0,y=0;
+            for(std::size_t i=0;i<g.vertices.size();++i) {
+                const auto a=g.vertices[i],b=g.vertices[(i+1)%g.vertices.size()];
+                const long double ax=static_cast<long double>(a.x)-origin.x,ay=static_cast<long double>(a.y)-origin.y;
+                const long double bx=static_cast<long double>(b.x)-origin.x,by=static_cast<long double>(b.y)-origin.y;
+                const auto cross=ax*by-ay*bx; crossSum+=cross; x+=(ax+bx)*cross; y+=(ay+by)*cross;
+            }
+            if(crossSum==0) throw std::invalid_argument("零面积多边形没有面积重心");
+            return {origin.x+double(x/(3*crossSum)),origin.y+double(y/(3*crossSum))};
+        } else if constexpr (std::is_same_v<T,RegionFill>) {
+            long double weight=0,x=0,y=0;
+            for(auto s:g.spans) {
+                const long double n=static_cast<long double>(s.xEnd)-s.xBegin;
+                weight+=n; x+=n*(static_cast<long double>(s.xBegin)+s.xEnd-1)/2; y+=n*s.y;
+            }
+            return weight ? PointD{double(x/weight),double(y/weight)} : PointD{double(g.seed.x),double(g.seed.y)};
+        } else if constexpr (std::is_same_v<T,BezierCurve>) {
+            // Arc-length centroid of a 512-segment de Casteljau approximation.
+            long double weight=0,x=0,y=0; auto previous=g.controlPoints.front();
+            for(int step=1;step<=512;++step) {
+                const double t=step/512.0; auto work=g.controlPoints;
+                for(std::size_t n=work.size()-1;n>0;--n)
+                    for(std::size_t i=0;i<n;++i) work[i]={(1-t)*work[i].x+t*work[i+1].x,(1-t)*work[i].y+t*work[i+1].y};
+                const auto p=work.front(); const double length=std::hypot(p.x-previous.x,p.y-previous.y);
+                weight+=length; x+=length*(p.x+previous.x)/2; y+=length*(p.y+previous.y)/2; previous=p;
+            }
+            return weight ? PointD{double(x/weight),double(y/weight)} : previous;
+        } else throw std::invalid_argument("裁剪参考框不参与变换");
+    },geometry);
+}
 // Subdivide in floating point with de Casteljau. Flatness bounds the distance
 // to the chord; distance to the segment also catches collinear overshoots.
 std::vector<Point> bezierPixels(const BezierCurve& curve) {
@@ -67,7 +136,7 @@ Scene::Scene(int width, int height) : width_(width), height_(height) {
 }
 SceneState Scene::snapshot() const {
     SceneState state{width_, height_, nextId_, objects_, {}, selected_};
-    for (const auto& c : clipped_) state.clipped.push_back({c.id, c.line});
+    for (const auto& c : clipped_) state.clipped.push_back({c.id, c.line, c.transform});
     return state;
 }
 void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
@@ -84,7 +153,7 @@ void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
     for (const auto& object : state.objects) {
         if (!object.id || object.id >= state.nextId || !ids.insert(object.id).second)
             throw std::invalid_argument("文档对象编号重复或无效");
-        auto raster = prepared.rasterize(object.geometry); checkBudget(raster);
+        auto raster = prepared.rasterize(object.geometry,object.transform); checkBudget(raster);
         prepared.objects_.push_back(object); prepared.rasters_.push_back(std::move(raster));
     }
     ids.clear();
@@ -92,8 +161,9 @@ void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
         const auto* original = prepared.find(c.id);
         if (!original || !std::holds_alternative<LineSegment>(original->geometry) || !ids.insert(c.id).second)
             throw std::invalid_argument("裁剪引用无效");
-        auto raster = c.line ? prepared.rasterize(*c.line) : Raster{}; checkBudget(raster);
-        prepared.clipped_.push_back({c.id, c.line, std::move(raster)});
+        if(!c.transform.isTranslation()) throw std::invalid_argument("当前裁剪结果仅支持平移矩阵");
+        auto raster = c.line ? prepared.rasterize(*c.line,c.transform) : Raster{}; checkBudget(raster);
+        prepared.clipped_.push_back({c.id, c.line, std::move(raster),c.transform});
     }
     prepared.select(state.selection);
     prepared.nextId_ = preserveIdHighWater ? std::max(nextId_, state.nextId) : state.nextId;
@@ -147,6 +217,60 @@ Scene::Raster Scene::rasterize(const Geometry& geometry) const {
     }, geometry);
     return result;
 }
+Scene::Raster Scene::rasterize(const Geometry& geometry, const Affine2D& transform) const {
+    if(!transform.isTranslation()) throw std::invalid_argument("当前版本仅支持平移；放缩和旋转尚未接入");
+    // Pixel offset is derived afresh from the accumulated floating transform.
+    const auto offset=pixel({transform.tx,transform.ty});
+    const auto shifted=[&](Point p) { return pixel({double(p.x)+offset.x,double(p.y)+offset.y}); };
+    if(std::holds_alternative<RegionFill>(geometry)) {
+        auto result=rasterize(geometry); // Validate original spans before shifting.
+        for(auto& layer:result.layers) for(auto& span:layer.spans) {
+            const auto a=shifted({span.xBegin,span.y}),b=shifted({span.xEnd,span.y});
+            span={a.y,a.x,b.x};
+        }
+        return result; // Canvas clips display only; source coverage is retained.
+    }
+    auto displayed=geometry;
+    std::visit([&](auto& g) {
+        using T=std::decay_t<decltype(g)>;
+        if constexpr (std::is_same_v<T,LineSegment> || std::is_same_v<T,ArcByEndpoints>) {
+            g.start=shifted(g.start); g.end=shifted(g.end);
+        } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
+            g.start=shifted(g.start); g.end=shifted(g.end); g.through=shifted(g.through);
+        } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
+        else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
+            for(auto& p:g.vertices) p=shifted(p);
+        else if constexpr (std::is_same_v<T,BezierCurve>)
+            for(auto& p:g.controlPoints) p=transform.apply(p);
+    },displayed);
+    return rasterize(displayed);
+}
+PointD Scene::centroid(ObjectId id) const {
+    const auto* object=find(id);
+    if(!object) throw std::invalid_argument("图形不存在");
+    return object->transform.apply(localCentroid(object->geometry));
+}
+PointD Scene::selectionCentroid() const {
+    if(selected_.empty()) throw std::invalid_argument("请先选择一个或多个图形");
+    long double x=0,y=0;
+    for(auto id:selected_) { const auto p=centroid(id); x+=p.x; y+=p.y; }
+    return {double(x/selected_.size()),double(y/selected_.size())};
+}
+void Scene::transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation) {
+    if(ids.empty()) throw std::invalid_argument("请先选择一个或多个图形");
+    if(!operation.isTranslation()) throw std::invalid_argument("当前版本仅支持有限数值的平移");
+    auto state=snapshot();
+    std::unordered_set<ObjectId> unique;
+    for(auto id:ids) {
+        auto it=std::find_if(state.objects.begin(),state.objects.end(),[&](const auto& o){return o.id==id;});
+        if(it==state.objects.end() || std::holds_alternative<ClipWindow>(it->geometry) || !unique.insert(id).second)
+            throw std::invalid_argument("变换对象不存在、重复或不可选择");
+        it->transform=operation*it->transform;
+        for(auto& c:state.clipped) if(c.id==id) c.transform=operation*c.transform;
+    }
+    if(operation.isIdentity()) return;
+    restore(state,true); // Full validation before replacing any object/cache.
+}
 const SceneObject* Scene::find(ObjectId id) const {
     for (const auto& object : objects_) if (object.id == id) return &object;
     return nullptr;
@@ -176,7 +300,7 @@ void Scene::replaceBatch(std::vector<std::pair<ObjectId, Geometry>> replacements
         if (it == objects_.end()) throw std::invalid_argument("Unknown object ID");
         const auto index = static_cast<std::size_t>(it-objects_.begin());
         if (std::find(indices.begin(),indices.end(),index)!=indices.end()) throw std::invalid_argument("Duplicate replacement ID");
-        indices.push_back(index); prepared.push_back(rasterize(replacement.second));
+        indices.push_back(index); prepared.push_back(rasterize(replacement.second,objects_[index].transform));
     }
     for (std::size_t i=0; i<indices.size(); ++i) {
         objects_[indices[i]].geometry = std::move(replacements[i].second);
@@ -218,9 +342,9 @@ void Scene::render(Canvas& canvas, Canvas& boundary, bool original) const {
 }
 void Scene::rebuild() {
     std::vector<Raster> prepared;
-    for (const auto& object : objects_) prepared.push_back(rasterize(object.geometry));
+    for (const auto& object : objects_) prepared.push_back(rasterize(object.geometry,object.transform));
     auto clipped = clipped_;
-    for (auto& c : clipped) c.raster = c.line ? rasterize(*c.line) : Raster{};
+    for (auto& c : clipped) c.raster = c.line ? rasterize(*c.line,c.transform) : Raster{};
     rasters_.swap(prepared); clipped_.swap(clipped);
 }
 std::size_t Scene::clipLines(const RectD& window) { return clip(window); }
@@ -236,7 +360,8 @@ std::size_t Scene::clip(const std::variant<RectD,std::vector<PointD>>& window) {
     };
     (void)apply({{0,0},{0,0}}); // Validate even when the scene contains no lines.
     for (const auto& object : objects_) if (const auto* line = std::get_if<LineSegment>(&object.geometry)) {
-        const auto segment = apply({{double(line->start.x),double(line->start.y)}, {double(line->end.x),double(line->end.y)}});
+        const auto segment = apply({object.transform.apply({double(line->start.x),double(line->start.y)}),
+                                    object.transform.apply({double(line->end.x),double(line->end.y)})});
         Clipped entry{object.id, std::nullopt, {}};
         if (segment) {
             entry.line = LineSegment{pixel(segment->start), pixel(segment->end), line->stroke};
@@ -285,7 +410,9 @@ void Scene::drawSelection(Canvas& overlay) const {
         };
         for (const auto& layer : visibleRaster(i).layers) {
             for (auto p : layer.boundary) include(p);
-            for (auto span : layer.spans) { include({span.xBegin,span.y}); include({span.xEnd-1,span.y}); }
+            for (auto span : layer.spans) if(span.xEnd>0 && span.xBegin<width_) {
+                include({std::max(0,span.xBegin),span.y}); include({std::min(width_-1,span.xEnd-1),span.y});
+            }
         }
         if (x1<0) continue;
         x0=std::max(0,x0-4); y0=std::max(0,y0-4); x1=std::min(width_-1,x1+4); y1=std::min(height_-1,y1+4);

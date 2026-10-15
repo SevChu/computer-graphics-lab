@@ -293,6 +293,9 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 if (tool.id == selected) instruction = tool.label + L"\n\n" + tool.instruction;
             }
         }
+        if(state->callbacks.instruction) {
+            const auto current=state->callbacks.instruction(); if(!current.empty()) instruction=current;
+        }
         RECT help{16, state->canvas.height() - 174, kSidebarWidth - 16, state->canvas.height() - 62};
         DrawTextW(dc, instruction.c_str(), -1, &help, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         SetTextColor(dc, RGB(95, 103, 115));

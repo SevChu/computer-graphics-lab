@@ -39,6 +39,7 @@ public:
     void setFillColor(Color color, bool selected);
     void setWidth(int width, bool selected);
     void setLineStyle(LineStyle style, bool selected);
+    void transformObjects(const std::vector<ObjectId>& ids, const Affine2D& operation);
 private:
     struct Entry { DocumentContent content; std::string label; std::uint64_t id; std::size_t bytes; };
     DocumentContent content() const;

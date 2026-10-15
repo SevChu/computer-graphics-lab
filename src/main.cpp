@@ -205,12 +205,17 @@ int main() {
     std::vector<graphics::Point> clipGuide;
     std::optional<graphics::Point> hoverPoint;
     std::wstring clipMessage;
+    bool translationActive = false;
+    std::optional<graphics::PointD> translationReference;
+    std::vector<graphics::ObjectId> translationIds;
+    std::wstring translationError;
 
     auto& currentStyle = document.stroke();
     auto& currentFill = document.fill();
     DrawMode mode = DrawMode::Line;
 
     std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
+    std::cout << "平移：顶部 变换 → 平移；translate dx dy 输入位移，translate-to 使用重心，translate-to custom 自定义参考点。\n";
     std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
               << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
               << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
@@ -239,6 +244,7 @@ int main() {
               << "      三点圆弧三次点击（起点→终点→弧上一点）。\n";
 
     const auto cancelTools = [&] {
+        translationActive=false; translationReference.reset(); translationIds.clear(); translationError.clear();
         lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
         clipPoints.clear();
         clipGuide.clear();
@@ -254,6 +260,27 @@ int main() {
         return mode == DrawMode::ClipRect || mode == DrawMode::ClipConvex;
     };
     const auto refreshPreview = [&] {
+        if(translationActive) {
+            auto preview=canvas;
+            translationError.clear();
+            try {
+                if(translationReference && hoverPoint) {
+                    auto candidate=scene;
+                    candidate.transformBatch(translationIds,graphics::translationTo(*translationReference,
+                        {double(hoverPoint->x),double(hoverPoint->y)}));
+                    graphics::Canvas boundary(canvas.width(),canvas.height());
+                    candidate.render(preview,boundary); candidate.drawSelection(preview);
+                } else scene.drawSelection(preview);
+            } catch(const std::exception&) { translationError=L"目标位置超出支持范围，请重新选点"; }
+            const auto marker=[&](graphics::PointD p,graphics::Color color) {
+                if(p.x<0 || p.y<0 || p.x>=canvas.width() || p.y>=canvas.height()) return;
+                const int x=int(std::round(p.x)),y=int(std::round(p.y));
+                for(int d=-5;d<=5;++d) { preview.setPixel({x+d,y},color); preview.setPixel({x,y+d},color); }
+            };
+            if(translationReference) marker(*translationReference,{230,130,30});
+            if(hoverPoint) marker({double(hoverPoint->x),double(hoverPoint->y)},{50,110,220});
+            draftPreview=std::move(preview); return;
+        }
         if (mode == DrawMode::Select) {
             if (scene.selection().empty()) { draftPreview.reset(); return; }
             draftPreview = canvas;
@@ -516,6 +543,7 @@ int main() {
         else finishPolygon();
     };
     const auto undoDraftPoint = [&] {
+        if(translationActive) return;
         if (mode == DrawMode::Arc) {
             arcTool.undo(); hoverPoint.reset(); arcMessage.clear(); refreshPreview(); return;
         }
@@ -530,7 +558,7 @@ int main() {
     };
 
     const auto selectMode = [&](DrawMode selected) {
-        if (selected == mode) return; // 重选当前工具不丢失已选起点。
+        if (selected == mode && !translationActive) return; // 重选当前工具不丢失已选起点。
         mode = selected;
         cancelTools();
         std::cout << "已切换到"
@@ -581,7 +609,47 @@ int main() {
     const auto redoEdit = [&] {
         if (document.redo()) { cancelTools(); redraw(); refreshPreview(); }
     };
+    const auto applyTranslation = [&](const graphics::Affine2D& operation, const std::vector<graphics::ObjectId>& ids) {
+        document.transformObjects(ids,operation);
+        cancelTools(); mode=DrawMode::Select; redraw(); refreshPreview();
+    };
+    const auto translateSelection = [&](double dx,double dy) {
+        applyTranslation(graphics::Affine2D::translation(dx,dy),scene.selection());
+    };
+    const auto beginTranslation = [&](graphics::ReferencePointMode referenceMode) {
+        if(scene.selection().empty()) throw std::invalid_argument("请先选择一个或多个图形");
+        std::optional<graphics::PointD> reference;
+        if(referenceMode==graphics::ReferencePointMode::Centroid) reference=scene.selectionCentroid();
+        cancelTools(); mode=DrawMode::Select;
+        translationIds=scene.selection(); translationReference=reference; translationActive=true;
+        refreshPreview();
+    };
+    const auto translationClick = [&](graphics::Point point) {
+        if(!translationReference) {
+            translationReference=graphics::PointD{double(point.x),double(point.y)};
+            hoverPoint.reset(); refreshPreview();
+        } else {
+            try { applyTranslation(graphics::translationTo(*translationReference,{double(point.x),double(point.y)}),translationIds); }
+            catch(const std::exception& e) { translationError=L"平移失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
+        }
+    };
     const auto handleInput = [&](const std::string& input) {
+        if(input.rfind("translate ",0)==0) {
+            try {
+                double dx,dy; std::istringstream in(input.substr(10));
+                if(!(in>>dx>>dy) || !(in>>std::ws).eof()) throw std::invalid_argument("用法：translate dx dy");
+                translateSelection(dx,dy);
+            } catch(const std::exception& e) { std::cout<<"平移失败："<<e.what()<<'\n'; }
+            return true;
+        }
+        if(input=="translate-to" || input=="translate-to custom") {
+            try { beginTranslation(input=="translate-to" ? graphics::ReferencePointMode::Centroid : graphics::ReferencePointMode::Custom); }
+            catch(const std::exception& e) { std::cout<<"平移失败："<<e.what()<<'\n'; }
+            return true;
+        }
+        if(translationActive && input!="objects" && input!="q" && input!="Q") {
+            cancelTools(); refreshPreview();
+        }
         if (input == "undoedit") { undoEdit(); return true; }
         if (input == "redo") { redoEdit(); return true; }
         if (input == "q" || input == "Q") return false;
@@ -872,6 +940,7 @@ int main() {
         };
 
         callbacks.onCanvasClick = [&](graphics::Point point) {
+            if(translationActive) { translationClick(point); return; }
             std::cout << '\n';
             if (mode == DrawMode::Select) {
                 scene.selectAt(point); refreshPreview();
@@ -956,12 +1025,14 @@ int main() {
         };
 
         callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
+            if(translationActive) { translationClick(point); return; }
             if (mode == DrawMode::Select) {
                 scene.selectAt(point, shift); refreshPreview();
                 std::cout << "已选中 " << scene.selection().size() << " 个图形。\n> " << std::flush;
             } else click(point);
         };
         callbacks.onCanvasDoubleClick = [&](graphics::Point) {
+            if(translationActive || mode==DrawMode::Select) return true;
             if (mode == DrawMode::Arc) return true; // Ignore the second press at the same location.
             if (!isClipMode()) return false;
             // The first click already added the last vertex (or closed at the
@@ -970,6 +1041,7 @@ int main() {
             return true;
         };
         callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
+            if(translationActive) { hoverPoint=point; refreshPreview(); return; }
             if (mode == DrawMode::Arc) {
                 hoverPoint = point; refreshPreview(); return;
             }
@@ -984,8 +1056,10 @@ int main() {
             clipPoints.push_back(point); hoverPoint.reset(); finishClip();
         };
         callbacks.onCancel = [&] {
+            const bool wasTranslating=translationActive;
             cancelTools();
-            if (mode == DrawMode::Select) scene.clearSelection();
+            if (mode == DrawMode::Select && !wasTranslating) scene.clearSelection();
+            refreshPreview();
             std::cout << "\n已取消当前选点。\n> " << std::flush;
         };
 
@@ -996,6 +1070,13 @@ int main() {
         };
 
         callbacks.title = [&] {
+            if(translationActive) {
+                if(!translationError.empty()) return std::wstring(L"平移｜")+translationError;
+                if(!translationReference) return std::wstring(L"平移｜请单击任意参考点｜Esc / 右键取消");
+                std::wostringstream out;
+                out<<L"平移｜参考点 ("<<translationReference->x<<L", "<<translationReference->y<<L")｜移动预览，单击目标点确认｜Esc取消";
+                return out.str();
+            }
             if (mode == DrawMode::Select) {
                 std::wstring title = L"选择图形｜已选 " + std::to_wstring(scene.selection().size()) + L" 个";
                 for (auto id : scene.selection()) title += L" #" + std::to_wstring(id);
@@ -1052,6 +1133,12 @@ int main() {
             }
             return std::wstring(L"图形学实验一");
         };
+        callbacks.instruction = [&]() -> std::wstring {
+            if(!translationActive) return {};
+            return translationReference
+                ? L"平移：指定目标点\n\n橙色十字为参考点。\n移动预览，单击确认。\nEsc / 右键取消。"
+                : L"平移：指定参考点\n\n单击画布任意位置。\n随后单击目标点。\nEsc / 右键取消。";
+        };
 
         callbacks.tools = {
             {static_cast<int>(DrawMode::Line), L"直线", L"依次点击起点、终点。"},
@@ -1065,7 +1152,7 @@ int main() {
             {static_cast<int>(DrawMode::ClipConvex), L"凸多边形裁剪",
              L"沿边界选至少3个点，\n回车/双击完成。每次\n独立裁剪原线段。"},
         };
-        callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择，\n空白处或Esc取消。"});
+        callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择。\n顶部 变换 → 平移。\n空白处或Esc取消。"});
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
             if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Select)) return;
@@ -1095,6 +1182,8 @@ int main() {
         callbacks.documentState = [&] {
             platform::DocumentMenuState state{document.dirty(), document.canUndo(), document.canRedo(),
                 document.path(), document.undoLabel(), document.redoLabel(), currentStyle, currentFill.color};
+            state.canTransform=!scene.selection().empty() && !translationActive;
+            state.transformActive=translationActive;
             bool haveStroke = false, haveFill = false;
             const auto sameColor = [](graphics::Color a, graphics::Color b) {
                 return a.red == b.red && a.green == b.green && a.blue == b.blue;
@@ -1123,6 +1212,8 @@ int main() {
         };
         callbacks.onUndoEdit = undoEdit;
         callbacks.onRedoEdit = redoEdit;
+        callbacks.onTranslate = translateSelection;
+        callbacks.onTranslateTo = beginTranslation;
         callbacks.onNewDocument = [&] {
             document.newDocument(); cancelTools(); mode = DrawMode::Line;
             fillMessage.clear(); redraw(); refreshPreview();

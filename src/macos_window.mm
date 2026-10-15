@@ -4,6 +4,7 @@
 #include "canvas_window.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -41,7 +42,7 @@ struct WindowState {
 @property(nonatomic, strong) NSTextField* instructions;
 @property(nonatomic, strong) NSAlert* styleAlert;
 @property(nonatomic, strong) NSArray<NSTextField*>* styleFields;
-@property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width
+@property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width, 3: translation
 - (void)refresh;
 - (void)installMenus;
 - (void)presentStyleAlert:(NSAlert*)alert fields:(NSArray<NSTextField*>*)fields kind:(NSInteger)kind;
@@ -329,6 +330,22 @@ struct WindowState {
 - (void)applyStyleInput:(id)sender {
     (void)sender;
     NSAlert* alert=self.styleAlert; if(!alert) return;
+    if(self.styleInputKind==3) {
+        try {
+            double values[2]{};
+            for(NSUInteger i=0;i<2;++i) {
+                NSScanner* scanner=[NSScanner scannerWithString:self.styleFields[i].stringValue];
+                scanner.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+                if(![scanner scanDouble:&values[i]] || !scanner.isAtEnd || !std::isfinite(values[i]))
+                    throw std::invalid_argument("请输入有效的位移数值，可使用负数和小数。");
+            }
+            self.state->callbacks.onTranslate(values[0],values[1]);
+            [self refresh]; [self.window endSheet:alert.window returnCode:NSAlertFirstButtonReturn];
+        } catch(const std::exception& error) {
+            alert.informativeText=[NSString stringWithUTF8String:error.what()]; [alert layout];
+        }
+        return;
+    }
     const BOOL width=self.styleInputKind==2;
     NSInteger values[3]={}; bool valid=true;
     for(NSUInteger i=0;i<self.styleFields.count;++i) {
@@ -357,10 +374,47 @@ struct WindowState {
     try { self.state->callbacks.onLineStyle(sender.tag==0?graphics::LineStyle::Solid:graphics::LineStyle::Dashed); [self refresh]; }
     catch(const std::exception& error) { [self showError:error]; }
 }
+- (void)translateInput:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"输入位移";
+    alert.informativeText=@"单位：像素。向右、向下为正；可输入负数和小数。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,64)];
+    NSMutableArray<NSTextField*>* fields=[NSMutableArray new];
+    for(int i=0;i<2;++i) {
+        NSTextField* label=[NSTextField labelWithString:i==0?@"水平位移 dx":@"垂直位移 dy"];
+        label.frame=NSMakeRect(0,34-i*32,100,24); [form addSubview:label];
+        NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,32-i*32,175,26)];
+        field.stringValue=@"0"; field.accessibilityLabel=label.stringValue;
+        [form addSubview:field]; [fields addObject:field];
+    }
+    fields[0].nextKeyView=fields[1];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:fields[0]];
+    [self presentStyleAlert:alert fields:fields kind:3];
+}
+- (void)translateTo:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"参考点移至";
+    alert.informativeText=@"默认使用图形重心；多选时取各对象重心的平均位置。\n也可在画布任意位置指定参考点，再单击目标点。移动鼠标可预览，Esc 或右键取消。";
+    [alert addButtonWithTitle:@"使用默认重心"]; [alert addButtonWithTitle:@"自定义参考点"]; [alert addButtonWithTitle:@"取消"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if(response!=NSAlertFirstButtonReturn && response!=NSAlertSecondButtonReturn) return;
+        try {
+            self.state->callbacks.onTranslateTo(response==NSAlertFirstButtonReturn
+                ? graphics::ReferencePointMode::Centroid : graphics::ReferencePointMode::Custom);
+            [self.window makeFirstResponder:self.canvasView]; [self refresh];
+        } catch(const std::exception& error) { [self showError:error]; }
+    }];
+}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
     if(self.window.attachedSheet) return NO;
     const auto state=self.state->callbacks.documentState();
+    if(item.action==@selector(translateInput:)) return state.canTransform && bool(self.state->callbacks.onTranslate);
+    if(item.action==@selector(translateTo:)) return state.canTransform && bool(self.state->callbacks.onTranslateTo);
+    if(state.transformActive && (item.action==@selector(widthPreset:) || item.action==@selector(customWidth:)
+        || item.action==@selector(strokePreset:) || item.action==@selector(fillPreset:)
+        || item.action==@selector(customColor:) || item.action==@selector(lineStyle:))) return NO;
     if(item.action==@selector(undoDocument:)) {
         item.title=state.canUndo?[@"撤销 " stringByAppendingString:[NSString stringWithUTF8String:state.undoLabel.c_str()]]:@"撤销";
         return state.canUndo;
@@ -413,6 +467,12 @@ struct WindowState {
     [widths addItem:NSMenuItem.separatorItem]; add(widths,@"自定义线宽…",@selector(customWidth:),@"");
     NSMenu* lines=submenu(style,@"线样式");
     add(lines,@"实线",@selector(lineStyle:),@"").tag=0; add(lines,@"虚线",@selector(lineStyle:),@"").tag=1;
+    NSMenu* transforms=submenu(bar,@"变换");
+    NSMenu* translation=submenu(transforms,@"平移");
+    add(translation,@"输入位移…",@selector(translateInput:),@"");
+    add(translation,@"参考点移至…",@selector(translateTo:),@"");
+    add(transforms,@"放缩",nil,@"").enabled=NO;
+    add(transforms,@"旋转",nil,@"").enabled=NO;
     NSApp.mainMenu=bar;
 }
 
@@ -459,6 +519,10 @@ struct WindowState {
             self.instructions.stringValue = nativeString(cb.tools[i].label + L"\n\n" + cb.tools[i].instruction);
             break;
         }
+    }
+    if(cb.instruction) {
+        const auto current=cb.instruction();
+        if(!current.empty()) self.instructions.stringValue=nativeString(current);
     }
     [self.canvasView setNeedsDisplay:YES];
 }

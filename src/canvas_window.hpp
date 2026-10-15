@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics/canvas.hpp"
+#include "graphics/transform2d.hpp"
 
 #include <functional>
 #include <string>
@@ -36,6 +37,7 @@ struct DocumentMenuState {
     graphics::StrokeStyle stroke{};
     graphics::Color fillColor{};
     bool mixedColor = false, mixedWidth = false, mixedLineStyle = false, mixedFill = false;
+    bool canTransform = false, transformActive = false;
 };
 
 // The window reports input; the application decides what that input means.
@@ -48,6 +50,8 @@ struct WindowCallbacks {
     std::function<void(graphics::Color)> onStrokeColor, onFillColor;
     std::function<void(int)> onStrokeWidth;
     std::function<void(graphics::LineStyle)> onLineStyle;
+    std::function<void(double, double)> onTranslate;
+    std::function<void(graphics::ReferencePointMode)> onTranslateTo;
     std::function<void(graphics::Point)> onCanvasClick;
     // Shift state for selection; falls back to onCanvasClick when absent.
     std::function<void(graphics::Point, bool)> onCanvasModifiedClick;
@@ -57,6 +61,7 @@ struct WindowCallbacks {
     std::function<void(graphics::Point)> onCanvasRelease;
     std::function<void()> onCancel;
     std::function<std::wstring()> title;
+    std::function<std::wstring()> instruction; // Empty uses the selected tool's help.
     std::vector<ToolOption> tools;
     std::function<int()> selectedTool;
     std::function<void(int)> onToolSelected;

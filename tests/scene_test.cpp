@@ -93,6 +93,65 @@ int main() {
         scene.render(canvas,boundary);
         expect(at(40,40)==0 && at(40,30)==0xFFFFFF,"control point replacement regenerates curve without stale pixels");
         rejects([&]{scene.replace(curve,BezierCurve{{{0,0},{std::numeric_limits<double>::quiet_NaN(),0}}, {}});});
-        std::cout<<"Scene tests passed: identities, order, mutation rollback, selection, clipping, rebuild and control points.\n";
+        Scene moving(800,600); Canvas view(800,600),mask(800,600);
+        const auto near=[](double a,double b){return std::abs(a-b)<1e-8;};
+        const auto segment=moving.add(LineSegment{{100,100},{200,100},{}});
+        const auto triangle=moving.add(Polygon{{{0,0},{120,0},{0,60}},{},{true,{20,80,120}}});
+        const auto concave=moving.add(Polygon{{{0,0},{6,0},{6,2},{2,2},{2,6},{0,6}},{},{}});
+        expect(near(moving.centroid(segment).x,150)&&near(moving.centroid(triangle).x,40)
+            &&near(moving.centroid(triangle).y,20)&&near(moving.centroid(concave).x,2.2),"centroids use midpoint and signed area, not bounding box");
+        const double pi=std::acos(-1.0);
+        const auto semicircle=moving.add(ArcSegment{{300,300},30,0,pi,{}});
+        const auto circle=moving.add(ArcSegment{{400,300},30,0,2*pi,{}});
+        const auto arc2=moving.add(ArcByEndpoints{{290,300},{310,300},10,1,{}});
+        const auto arc3=moving.add(ArcThroughThreePoints{{290,300},{310,300},{300,290},{}});
+        expect(near(moving.centroid(semicircle).y,300-60/pi)&&near(moving.centroid(circle).y,300)
+            &&near(moving.centroid(arc2).y,300-20/pi)&&near(moving.centroid(arc3).y,300-20/pi),"all arc encodings use arc-length centroid including full circle");
+        moving.select({segment,triangle});
+        expect(near(moving.selectionCentroid().x,95)&&near(moving.selectionCentroid().y,60),"mixed objects have equal weight in common pivot");
+        const auto group=moving.selection();
+        moving.transformBatch(group,translationTo(moving.selectionCentroid(),{200.25,180.75}));
+        expect(near(moving.selectionCentroid().x,200.25)&&near(moving.selectionCentroid().y,180.75),"reference maps to exact floating target");
+        expect(std::get<LineSegment>(moving.find(segment)->geometry).start.x==100,"transform never overwrites source geometry");
+        const auto prior=moving.find(segment)->transform;
+        rejects([&]{moving.transformBatch({segment,99999},Affine2D::translation(10,20));});
+        rejects([&]{moving.transformBatch(group,Affine2D::translation(1e100,0));});
+        rejects([&]{moving.transformBatch(group,Affine2D::translation(std::numeric_limits<double>::infinity(),0));});
+        rejects([&]{moving.transformBatch(group,Affine2D::scaling(2,2));});
+        expect(moving.find(segment)->transform.tx==prior.tx,"invalid batch leaves all transforms unchanged");
+        for(int i=0;i<10;++i) moving.transformBatch(group,Affine2D::translation(0.1,0));
+        expect(near(moving.find(segment)->transform.tx,prior.tx+1),"subpixel translations accumulate without per-edit rounding");
+        moving.render(view,mask); const auto movedPixels=view.pixels(); moving.rebuild(); moving.render(view,mask);
+        expect(view.pixels()==movedPixels,"rebuild preserves transformation");
+
+        Scene clippedMove(800,600);
+        const auto l1=clippedMove.add(LineSegment{{10,100},{300,100},{}});
+        const auto l2=clippedMove.add(LineSegment{{10,200},{300,200},{}});
+        clippedMove.clipLines(RectD{100,0,200,300});
+        clippedMove.transformBatch({l1},Affine2D::translation(25,10)); clippedMove.render(view,mask);
+        expect(view.getPixel({125,110}).red==0&&view.getPixel({124,110}).red==255
+            &&view.getPixel({100,200}).red==0&&view.getPixel({99,200}).red==255,"moving clipped line preserves its displayed portion and untouched clips");
+        expect(clippedMove.hitTest({150,110})==l1&&clippedMove.hitTest({150,200})==l2,"selection follows translated visible shape");
+        clippedMove.clearClipping();clippedMove.render(view,mask);
+        expect(view.getPixel({35,110}).red==0,"restore reveals translated original source");
+        clippedMove.clipLines(RectD{50,0,100,300});clippedMove.render(view,mask);
+        expect(view.getPixel({50,110}).red==0&&view.getPixel({49,110}).red==255,"new clipping uses transformed source");
+
+        Scene fills(800,600);
+        const auto outline=fills.add(Polygon{{{10,10},{90,10},{90,90},{10,90}},{},{false,{}}});
+        const auto region=fills.add(RegionFill{{20,20},{20,80,120},{{20,20,80},{21,20,80}}});
+        fills.transformBatch({outline},Affine2D::translation(100,0)); fills.render(view,mask);
+        expect(view.getPixel({30,20}).red==20&&view.getPixel({130,20}).red==255,"independent fill does not follow selected outline");
+        fills.transformBatch({region},Affine2D::translation(-100,0));fills.render(view,mask);
+        expect(view.getPixel({30,20}).red==255,"selected fill may move outside canvas");
+        fills.transformBatch({region},Affine2D::translation(100,0));fills.render(view,mask);
+        expect(view.getPixel({30,20}).red==20,"offscreen fill retains coverage when brought back");
+        const auto partial=fills.add(Polygon{{{-30,200},{30,200},{30,250},{-30,250}},{},{true,{10,30,50}}});
+        fills.transformBatch({partial},Affine2D::translation(100,0));fills.render(view,mask);
+        expect(view.getPixel({80,220}).red==10,"translation rerasterizes full polygon rather than shifting viewport-clipped fill");
+        const auto rotated=around({10,10},Affine2D::rotation(pi/2)).apply({20,10});
+        const auto scaled=around({10,10},Affine2D::scaling(2,3)).apply({20,20});
+        expect(near(rotated.x,10)&&near(rotated.y,0)&&near(scaled.x,30)&&near(scaled.y,40),"future transforms share composition and arbitrary pivot conventions");
+        std::cout<<"Scene tests passed, including translation, centroids, clipping, fill isolation and affine composition.\n";
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

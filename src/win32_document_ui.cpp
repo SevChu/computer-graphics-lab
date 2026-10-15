@@ -7,12 +7,16 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#include <cmath>
+#include <sstream>
+#include <locale>
 
 namespace platform {
 namespace {
 enum Command : UINT {
     New = 1000, Open, Save, SaveAs, Close, Undo, Redo,
     StrokeCustom, FillCustom, WidthCustom, Solid, Dash,
+    TranslateInput, TranslateTo, Scale, Rotate,
     StrokeBase = 1100, FillBase = 1200, WidthBase = 1300
 };
 struct Preset { const wchar_t* name; graphics::Color color; };
@@ -141,6 +145,70 @@ INT_PTR CALLBACK widthProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM
     }
     return FALSE;
 }
+constexpr int kTranslateX=220,kTranslateY=221,kTranslateHelp=222;
+struct TranslationInput {
+    WindowCallbacks* callbacks;
+    bool reference, custom=false, failed=false;
+};
+INT_PTR CALLBACK translationProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* input=reinterpret_cast<TranslationInput*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if(message==WM_INITDIALOG) {
+        input=reinterpret_cast<TranslationInput*>(lParam);
+        SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(input));
+        SetWindowTextW(dialog,input->reference ? L"参考点移至" : L"输入位移");
+        const auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int id,RECT bounds,DWORD ex=0) {
+            MapDialogRect(dialog,&bounds);
+            HWND child=CreateWindowExW(ex,type,text,WS_CHILD|WS_VISIBLE|style,
+                bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+                dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+            if(!child) input->failed=true;
+            else SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+            return child;
+        };
+        control(L"STATIC",input->reference ? L"选择参考点方式，再到画布单击目标点。\n移动鼠标可预览；Esc 或右键取消。"
+            : L"单位：像素。向右、向下为正。\n可输入负数和小数。",0,kTranslateHelp,{10,8,290,40});
+        HWND first=nullptr;
+        if(input->reference) {
+            first=control(L"BUTTON",L"默认重心（多选取各重心平均位置）",WS_TABSTOP|WS_GROUP|BS_AUTORADIOBUTTON,kTranslateX,{10,48,290,66});
+            control(L"BUTTON",L"自定义：先单击参考点，再单击目标点",BS_AUTORADIOBUTTON,kTranslateY,{10,75,290,93});
+            CheckRadioButton(dialog,kTranslateX,kTranslateY,kTranslateX);
+        } else {
+            control(L"STATIC",L"水平位移 dx",0,230,{10,49,90,66});
+            control(L"STATIC",L"垂直位移 dy",0,231,{10,77,90,94});
+            first=control(L"EDIT",L"0",WS_TABSTOP|ES_AUTOHSCROLL,kTranslateX,{95,46,290,66},WS_EX_CLIENTEDGE);
+            HWND second=control(L"EDIT",L"0",WS_TABSTOP|ES_AUTOHSCROLL,kTranslateY,{95,74,290,94},WS_EX_CLIENTEDGE);
+            SendMessageW(first,EM_SETLIMITTEXT,64,0); SendMessageW(second,EM_SETLIMITTEXT,64,0);
+        }
+        control(L"BUTTON",L"确定",WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,{175,108,230,127});
+        control(L"BUTTON",L"取消",WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,{237,108,290,127});
+        if(input->failed) { EndDialog(dialog,-1); return TRUE; }
+        SendMessageW(dialog,DM_SETDEFID,IDOK,0); SetFocus(first);
+        if(!input->reference) SendMessageW(first,EM_SETSEL,0,-1);
+        return FALSE;
+    }
+    if(!input) return FALSE;
+    if(message==WM_CLOSE || (message==WM_COMMAND && LOWORD(wParam)==IDCANCEL)) {
+        EndDialog(dialog,IDCANCEL); return TRUE;
+    }
+    if(message==WM_COMMAND && LOWORD(wParam)==IDOK) {
+        try {
+            if(input->reference) input->custom=IsDlgButtonChecked(dialog,kTranslateY)==BST_CHECKED;
+            else {
+                double values[2]{};
+                for(int i=0;i<2;++i) {
+                    wchar_t buffer[80]{}; GetDlgItemTextW(dialog,kTranslateX+i,buffer,80);
+                    std::wistringstream in(buffer); in.imbue(std::locale::classic());
+                    if(!(in>>values[i]) || !(in>>std::ws).eof() || !std::isfinite(values[i]))
+                        throw std::invalid_argument("请输入有效的位移数值，可使用负数和小数。");
+                }
+                input->callbacks->onTranslate(values[0],values[1]);
+            }
+            EndDialog(dialog,IDOK);
+        } catch(const std::exception& e) { SetDlgItemTextW(dialog,kTranslateHelp,wide(e.what()).c_str()); }
+        return TRUE;
+    }
+    return FALSE;
+}
 } // namespace
 
 // Common dialogs run nested message loops. Keep queued console commands out of
@@ -178,6 +246,11 @@ Win32DocumentUi::Win32DocumentUi(HWND owner, WindowCallbacks& callbacks, UINT re
     separator(widths_); item(widths_, WidthCustom, L"自定义线宽…");
     lines_ = submenu(style, L"线样式(&L)");
     item(lines_, Solid, L"实线"); item(lines_, Dash, L"虚线");
+    transforms_=submenu(root.value,L"变换(&T)");
+    translation_=submenu(transforms_,L"平移");
+    item(translation_,TranslateInput,L"输入位移…"); item(translation_,TranslateTo,L"参考点移至…");
+    item(transforms_,Scale,L"放缩"); item(transforms_,Rotate,L"旋转");
+    enable(transforms_,Scale,false); enable(transforms_,Rotate,false);
     constexpr BYTE ctrl = FVIRTKEY | FCONTROL, shiftCtrl = FVIRTKEY | FCONTROL | FSHIFT;
     ACCEL keys[] = {{ctrl,'N',New}, {ctrl,'O',Open}, {shiftCtrl,'S',SaveAs}, {ctrl,'S',Save},
         {shiftCtrl,'Z',Redo}, {ctrl,'Z',Undo}, {ctrl,'Y',Redo}, {ctrl,'W',Close}};
@@ -200,6 +273,8 @@ std::wstring Win32DocumentUi::title(const std::wstring& toolTitle) const {
 void Win32DocumentUi::refreshMenus() {
     const auto state = callbacks_.documentState ? callbacks_.documentState() : DocumentMenuState{};
     enable(file_, New, !busy_ && bool(callbacks_.onNewDocument));
+    enable(translation_,TranslateInput,!busy_ && state.canTransform && bool(callbacks_.onTranslate));
+    enable(translation_,TranslateTo,!busy_ && state.canTransform && bool(callbacks_.onTranslateTo));
     enable(file_, Open, !busy_ && bool(callbacks_.onOpenDocument));
     enable(file_, Save, !busy_ && bool(callbacks_.onSaveDocument));
     enable(file_, SaveAs, !busy_ && bool(callbacks_.onSaveDocument));
@@ -209,20 +284,20 @@ void Win32DocumentUi::refreshMenus() {
     enable(edit_, Undo, !busy_ && state.canUndo && bool(callbacks_.onUndoEdit));
     enable(edit_, Redo, !busy_ && state.canRedo && bool(callbacks_.onRedoEdit));
     for (UINT i = 0; i < std::size(kColors); ++i) {
-        enable(strokeColors_, StrokeBase+i, !busy_ && bool(callbacks_.onStrokeColor));
-        enable(fillColors_, FillBase+i, !busy_ && bool(callbacks_.onFillColor));
+        enable(strokeColors_, StrokeBase+i, !busy_ && !state.transformActive && bool(callbacks_.onStrokeColor));
+        enable(fillColors_, FillBase+i, !busy_ && !state.transformActive && bool(callbacks_.onFillColor));
         check(strokeColors_, StrokeBase+i, !state.mixedColor && equal(state.stroke.color,kColors[i].color));
         check(fillColors_, FillBase+i, !state.mixedFill && equal(state.fillColor,kColors[i].color));
     }
-    enable(strokeColors_, StrokeCustom, !busy_ && bool(callbacks_.onStrokeColor));
-    enable(fillColors_, FillCustom, !busy_ && bool(callbacks_.onFillColor));
+    enable(strokeColors_, StrokeCustom, !busy_ && !state.transformActive && bool(callbacks_.onStrokeColor));
+    enable(fillColors_, FillCustom, !busy_ && !state.transformActive && bool(callbacks_.onFillColor));
     for (UINT i = 0; i < std::size(kWidths); ++i) {
-        enable(widths_, WidthBase+i, !busy_ && bool(callbacks_.onStrokeWidth));
+        enable(widths_, WidthBase+i, !busy_ && !state.transformActive && bool(callbacks_.onStrokeWidth));
         check(widths_, WidthBase+i, !state.mixedWidth && state.stroke.width == kWidths[i]);
     }
-    enable(widths_, WidthCustom, !busy_ && bool(callbacks_.onStrokeWidth));
-    enable(lines_, Solid, !busy_ && bool(callbacks_.onLineStyle));
-    enable(lines_, Dash, !busy_ && bool(callbacks_.onLineStyle));
+    enable(widths_, WidthCustom, !busy_ && !state.transformActive && bool(callbacks_.onStrokeWidth));
+    enable(lines_, Solid, !busy_ && !state.transformActive && bool(callbacks_.onLineStyle));
+    enable(lines_, Dash, !busy_ && !state.transformActive && bool(callbacks_.onLineStyle));
     check(lines_, Solid, !state.mixedLineStyle && state.stroke.lineStyle == graphics::LineStyle::Solid);
     check(lines_, Dash, !state.mixedLineStyle && state.stroke.lineStyle == graphics::LineStyle::Dashed);
 }
@@ -307,7 +382,7 @@ bool Win32DocumentUi::handleCommand(UINT command) {
     const bool stroke = command >= StrokeBase && command < StrokeBase+std::size(kColors);
     const bool fill = command >= FillBase && command < FillBase+std::size(kColors);
     const bool width = command >= WidthBase && command < WidthBase+std::size(kWidths);
-    if (!(command >= New && command <= Dash) && !stroke && !fill && !width) return false;
+    if (!(command >= New && command <= Rotate) && !stroke && !fill && !width) return false;
     if (busy_) return true;
     if (command == Close) { SendMessageW(owner_, WM_CLOSE, 0, 0); return true; }
     Interaction interaction(*this);
@@ -332,9 +407,28 @@ bool Win32DocumentUi::handleCommand(UINT command) {
         case WidthCustom: if (callbacks_.onStrokeWidth && callbacks_.documentState) chooseWidth(); break;
         case Solid: if (callbacks_.onLineStyle) callbacks_.onLineStyle(graphics::LineStyle::Solid); break;
         case Dash: if (callbacks_.onLineStyle) callbacks_.onLineStyle(graphics::LineStyle::Dashed); break;
+        case TranslateInput: case TranslateTo:
+            if(callbacks_.documentState && callbacks_.documentState().canTransform
+               && callbacks_.onTranslate && callbacks_.onTranslateTo) chooseTranslation(command==TranslateTo);
+            break;
         default: break;
         }
     } catch (const std::exception& error) { showError(error); }
     return true;
+}
+void Win32DocumentUi::chooseTranslation(bool reference) {
+    struct alignas(DWORD) EmptyDialog {
+        DLGTEMPLATE dialog;
+        WORD menu=0,windowClass=0,title=0;
+    } layout{};
+    static_assert(offsetof(EmptyDialog,menu)==sizeof(DLGTEMPLATE),"dialog arrays must follow header");
+    layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;
+    layout.dialog.cx=300; layout.dialog.cy=137;
+    TranslationInput input{&callbacks_,reference};
+    const auto result=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,owner_,
+        translationProcedure,reinterpret_cast<LPARAM>(&input));
+    if(result==-1 || result==0 || input.failed) throw std::runtime_error("无法创建平移输入框");
+    if(result==IDOK && reference) callbacks_.onTranslateTo(input.custom
+        ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
 }
 } // namespace platform

@@ -31,6 +31,7 @@ private:
     std::optional<std::string> chooseFile(bool saving);
     void chooseColor(bool fill);
     void chooseWidth();
+    void chooseTranslation(bool reference);
     void showError(const std::exception& error) const;
 
     HWND owner_;
@@ -40,6 +41,7 @@ private:
     HMENU file_ = nullptr, edit_ = nullptr;
     HMENU strokeColors_ = nullptr, fillColors_ = nullptr;
     HMENU widths_ = nullptr, lines_ = nullptr;
+    HMENU transforms_ = nullptr, translation_ = nullptr;
     HACCEL accelerators_ = nullptr;
     COLORREF customColors_[16]{};
 };

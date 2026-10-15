@@ -5,6 +5,7 @@
 #include "graphics/canvas.hpp"
 #include "graphics/clip_line.hpp"
 #include "graphics/polygon.hpp"
+#include "graphics/transform2d.hpp"
 #include <optional>
 #include <variant>
 #include <utility>
@@ -36,10 +37,12 @@ using Geometry = std::variant<LineSegment, ArcSegment, ArcByEndpoints,
 struct SceneObject {
     ObjectId id;
     Geometry geometry;
+    Affine2D transform{};
 };
 struct ClippedLineState {
     ObjectId id;
     std::optional<LineSegment> line; // nullopt means hidden by clipping.
+    Affine2D transform{}; // Clipped geometry has its own local coordinate frame.
 };
 struct SceneState {
     int width = 800, height = 600;
@@ -68,6 +71,11 @@ public:
     std::vector<ObjectId> addBatch(std::vector<Geometry> geometry);
     void replace(ObjectId id, Geometry geometry); // Same ID/order; restores source view.
     void replaceBatch(std::vector<std::pair<ObjectId, Geometry>> replacements);
+    // Atomic world-space operation, preserving IDs/styles/clipping. Lab 3.1
+    // accepts translations; affine math is shared with future scale/rotation.
+    void transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation);
+    PointD centroid(ObjectId id) const;
+    PointD selectionCentroid() const; // Equal weight for each selected object.
     bool erase(ObjectId id);
     void clear();
     template<class T> std::size_t count() const {
@@ -102,8 +110,9 @@ private:
         bool eraseBoundary = false;
     };
     struct Raster { std::vector<Layer> layers; RenderStats stats; };
-    struct Clipped { ObjectId id; std::optional<LineSegment> line; Raster raster; };
+    struct Clipped { ObjectId id; std::optional<LineSegment> line; Raster raster; Affine2D transform{}; };
     Raster rasterize(const Geometry& geometry) const;
+    Raster rasterize(const Geometry& geometry, const Affine2D& transform) const;
     const Raster& visibleRaster(std::size_t index, bool original = false) const;
     std::size_t clip(const std::variant<RectD, std::vector<PointD>>& window);
     int width_, height_;
