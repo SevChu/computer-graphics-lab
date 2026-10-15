@@ -351,6 +351,21 @@ struct WindowState {
         }
         return;
     }
+    if(self.styleInputKind==6 || self.styleInputKind==7) {
+        try {
+            double degrees=0;
+            NSScanner* scanner=[NSScanner scannerWithString:self.styleFields[0].stringValue];
+            scanner.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            if(![scanner scanDouble:&degrees] || !scanner.isAtEnd || !std::isfinite(degrees))
+                throw std::invalid_argument("请输入有效的角度数值，可使用负数和小数。");
+            self.state->callbacks.onRotate(degrees,self.styleInputKind==7
+                ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
+            [self refresh]; [self.window endSheet:alert.window returnCode:NSAlertFirstButtonReturn];
+        } catch(const std::exception& error) {
+            alert.informativeText=[NSString stringWithUTF8String:error.what()]; [alert layout];
+        }
+        return;
+    }
     const BOOL width=self.styleInputKind==2;
     NSInteger values[3]={}; bool valid=true;
     for(NSUInteger i=0;i<self.styleFields.count;++i) {
@@ -447,6 +462,34 @@ struct WindowState {
     [alert.window makeFirstResponder:fields[0]];
     [self presentStyleAlert:alert fields:fields kind:5];
 }
+- (void)rotateInput:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"输入角度";
+    alert.informativeText=@"单位：度，逆时针为正；可输入负数和小数。\n默认参考点为图形重心。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,32)];
+    NSTextField* label=[NSTextField labelWithString:@"旋转角度（度）"];
+    label.frame=NSMakeRect(0,4,100,24); [form addSubview:label];
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,2,175,26)];
+    field.stringValue=@"90"; field.accessibilityLabel=label.stringValue;
+    [form addSubview:field];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:field];
+    [self presentStyleAlert:alert fields:@[field] kind:6];
+}
+- (void)rotatePivot:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"参考点旋转";
+    alert.informativeText=@"单位：度，逆时针为正；可输入负数和小数。\n确定后在画布单击参考点，移动鼠标预览，Esc 或右键取消。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,32)];
+    NSTextField* label=[NSTextField labelWithString:@"旋转角度（度）"];
+    label.frame=NSMakeRect(0,4,100,24); [form addSubview:label];
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,2,175,26)];
+    field.stringValue=@"90"; field.accessibilityLabel=label.stringValue;
+    [form addSubview:field];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:field];
+    [self presentStyleAlert:alert fields:@[field] kind:7];
+}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
     if(self.window.attachedSheet) return NO;
@@ -455,6 +498,8 @@ struct WindowState {
     if(item.action==@selector(translateTo:)) return state.canTransform && bool(self.state->callbacks.onTranslateTo);
     if(item.action==@selector(scaleInput:) || item.action==@selector(scalePivot:))
         return state.canTransform && bool(self.state->callbacks.onScale);
+    if(item.action==@selector(rotateInput:) || item.action==@selector(rotatePivot:))
+        return state.canTransform && bool(self.state->callbacks.onRotate);
     if(state.transformActive && (item.action==@selector(widthPreset:) || item.action==@selector(customWidth:)
         || item.action==@selector(strokePreset:) || item.action==@selector(fillPreset:)
         || item.action==@selector(customColor:) || item.action==@selector(lineStyle:))) return NO;
@@ -517,7 +562,9 @@ struct WindowState {
     NSMenu* scale=submenu(transforms,@"放缩");
     add(scale,@"输入比例…",@selector(scaleInput:),@"");
     add(scale,@"参考点放缩…",@selector(scalePivot:),@"");
-    add(transforms,@"旋转",nil,@"").enabled=NO;
+    NSMenu* rotation=submenu(transforms,@"旋转");
+    add(rotation,@"输入角度…",@selector(rotateInput:),@"");
+    add(rotation,@"参考点旋转…",@selector(rotatePivot:),@"");
     NSApp.mainMenu=bar;
 }
 

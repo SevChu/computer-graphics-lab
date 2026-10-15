@@ -74,7 +74,7 @@ struct Reader {
         word("MATRIX"); Affine2D m;
         m.a=value<double>(); m.b=value<double>(); m.c=value<double>();
         m.d=value<double>(); m.tx=value<double>(); m.ty=value<double>();
-        if(!m.isScaleTranslation() || m.a==0 || m.d==0) throw std::invalid_argument("当前文档仅支持有限数值的平移或放缩矩阵");
+        if(!m.finite() || m.det()==0) throw std::invalid_argument("文档矩阵必须为有限数值的可逆变换");
         return m;
     }
     StrokeStyle stroke() {
@@ -271,7 +271,7 @@ void Document::transformObjects(const std::vector<ObjectId>& ids,const Affine2D&
     // Keep it on both sides of this geometry-only undo step.
     history_[cursor_].content.scene.selection=scene_.selection();
     auto previous=std::move(scene_); scene_=std::move(prepared);
-    try { commit(operation.isTranslation() ? "平移" : "放缩"); }
+    try { commit(operation.isTranslation() ? "平移" : operation.isRotation() ? "旋转" : "放缩"); }
     catch(...) { scene_=std::move(previous); throw; }
 }
 } // namespace graphics

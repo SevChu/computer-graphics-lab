@@ -213,6 +213,10 @@ int main() {
     double scaleFactorX = 1, scaleFactorY = 1;
     std::vector<graphics::ObjectId> scaleIds;
     std::wstring scaleError;
+    bool rotateActive = false;
+    double rotateDegrees = 0;
+    std::vector<graphics::ObjectId> rotateIds;
+    std::wstring rotateError;
 
     auto& currentStyle = document.stroke();
     auto& currentFill = document.fill();
@@ -221,6 +225,7 @@ int main() {
     std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
     std::cout << "平移：顶部 变换 → 平移；translate dx dy 输入位移，translate-to 使用重心，translate-to custom 自定义参考点。\n";
     std::cout << "放缩：顶部 变换 → 放缩；scale sx sy 以重心放缩，scale sx sy x y 以任意参考点放缩。\n";
+    std::cout << "旋转：顶部 变换 → 旋转；rotate angle 绕重心旋转，rotate angle x y 绕任意参考点旋转，单位为度，逆时针为正。\n";
     std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
               << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
               << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
@@ -251,6 +256,7 @@ int main() {
     const auto cancelTools = [&] {
         translationActive=false; translationReference.reset(); translationIds.clear(); translationError.clear();
         scaleActive=false; scaleIds.clear(); scaleError.clear();
+        rotateActive=false; rotateIds.clear(); rotateError.clear();
         lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
         clipPoints.clear();
         clipGuide.clear();
@@ -299,6 +305,25 @@ int main() {
                     candidate.render(preview,boundary); candidate.drawSelection(preview);
                 } else scene.drawSelection(preview);
             } catch(const std::exception&) { scaleError=L"该参考点无法放缩，请重新选点"; }
+            if(hoverPoint && hoverPoint->x>=0 && hoverPoint->y>=0
+                && hoverPoint->x<canvas.width() && hoverPoint->y<canvas.height()) {
+                const int x=hoverPoint->x,y=hoverPoint->y;
+                for(int d=-5;d<=5;++d) { preview.setPixel({x+d,y},{50,110,220}); preview.setPixel({x,y+d},{50,110,220}); }
+            }
+            draftPreview=std::move(preview); return;
+        }
+        if(rotateActive) {
+            auto preview=canvas;
+            rotateError.clear();
+            try {
+                if(hoverPoint) {
+                    auto candidate=scene;
+                    candidate.transformBatch(rotateIds,graphics::around({double(hoverPoint->x),double(hoverPoint->y)},
+                        graphics::Affine2D::rotation(rotateDegrees*kPi/180)));
+                    graphics::Canvas boundary(canvas.width(),canvas.height());
+                    candidate.render(preview,boundary); candidate.drawSelection(preview);
+                } else scene.drawSelection(preview);
+            } catch(const std::exception&) { rotateError=L"该参考点无法旋转，请重新选点"; }
             if(hoverPoint && hoverPoint->x>=0 && hoverPoint->y>=0
                 && hoverPoint->x<canvas.width() && hoverPoint->y<canvas.height()) {
                 const int x=hoverPoint->x,y=hoverPoint->y;
@@ -568,7 +593,7 @@ int main() {
         else finishPolygon();
     };
     const auto undoDraftPoint = [&] {
-        if(translationActive || scaleActive) return;
+        if(translationActive || scaleActive || rotateActive) return;
         if (mode == DrawMode::Arc) {
             arcTool.undo(); hoverPoint.reset(); arcMessage.clear(); refreshPreview(); return;
         }
@@ -583,7 +608,7 @@ int main() {
     };
 
     const auto selectMode = [&](DrawMode selected) {
-        if (selected == mode && !translationActive && !scaleActive) return; // 重选当前工具不丢失已选起点。
+        if (selected == mode && !translationActive && !scaleActive && !rotateActive) return; // 重选当前工具不丢失已选起点。
         mode = selected;
         cancelTools();
         std::cout << "已切换到"
@@ -678,6 +703,27 @@ int main() {
                 graphics::Affine2D::scaling(scaleFactorX,scaleFactorY)),scaleIds);
         } catch(const std::exception& e) { scaleError=L"放缩失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
     };
+    const auto applyRotation = [&](const graphics::Affine2D& operation, const std::vector<graphics::ObjectId>& ids) {
+        document.transformObjects(ids,operation);
+        cancelTools(); mode=DrawMode::Select; redraw(); refreshPreview();
+    };
+    const auto rotateSelection = [&](double degrees,graphics::ReferencePointMode referenceMode) {
+        if(scene.selection().empty()) throw std::invalid_argument("请先选择一个或多个图形");
+        if(referenceMode==graphics::ReferencePointMode::Centroid) {
+            applyRotation(graphics::around(scene.selectionCentroid(),
+                graphics::Affine2D::rotation(degrees*kPi/180)),scene.selection());
+            return;
+        }
+        cancelTools(); mode=DrawMode::Select;
+        rotateIds=scene.selection(); rotateDegrees=degrees; rotateActive=true;
+        refreshPreview();
+    };
+    const auto rotateClick = [&](graphics::Point point) {
+        try {
+            applyRotation(graphics::around({double(point.x),double(point.y)},
+                graphics::Affine2D::rotation(rotateDegrees*kPi/180)),rotateIds);
+        } catch(const std::exception& e) { rotateError=L"旋转失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
+    };
     const auto handleInput = [&](const std::string& input) {
         if(input.rfind("translate ",0)==0) {
             try {
@@ -705,7 +751,22 @@ int main() {
             } catch(const std::exception& e) { std::cout<<"放缩失败："<<e.what()<<'\n'; }
             return true;
         }
-        if((translationActive||scaleActive) && input!="objects" && input!="q" && input!="Q") {
+        if(input.rfind("rotate ",0)==0) {
+            try {
+                std::istringstream in(input.substr(7));
+                std::vector<double> values; double value;
+                while(in>>value) values.push_back(value);
+                if(in.fail() && !in.eof()) throw std::invalid_argument("用法：rotate angle 或 rotate angle x y");
+                if(!values.empty() && std::isfinite(values[0])) {
+                    if(values.size()==1) rotateSelection(values[0],graphics::ReferencePointMode::Centroid);
+                    else if(values.size()==3) applyRotation(graphics::around({values[1],values[2]},
+                        graphics::Affine2D::rotation(values[0]*kPi/180)),scene.selection());
+                    else throw std::invalid_argument("用法：rotate angle 或 rotate angle x y");
+                } else throw std::invalid_argument("旋转角度必须是有限数值");
+            } catch(const std::exception& e) { std::cout<<"旋转失败："<<e.what()<<'\n'; }
+            return true;
+        }
+        if((translationActive||scaleActive||rotateActive) && input!="objects" && input!="q" && input!="Q") {
             cancelTools(); refreshPreview();
         }
         if (input == "undoedit") { undoEdit(); return true; }
@@ -1000,6 +1061,7 @@ int main() {
         callbacks.onCanvasClick = [&](graphics::Point point) {
             if(translationActive) { translationClick(point); return; }
             if(scaleActive) { scaleClick(point); return; }
+            if(rotateActive) { rotateClick(point); return; }
             std::cout << '\n';
             if (mode == DrawMode::Select) {
                 scene.selectAt(point); refreshPreview();
@@ -1086,6 +1148,7 @@ int main() {
         callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
             if(translationActive) { translationClick(point); return; }
             if(scaleActive) { scaleClick(point); return; }
+            if(rotateActive) { rotateClick(point); return; }
             if (mode == DrawMode::Select) {
                 scene.selectAt(point, shift); refreshPreview();
                 std::cout << "已选中 " << scene.selection().size() << " 个图形。\n> " << std::flush;
@@ -1103,6 +1166,7 @@ int main() {
         callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
             if(translationActive) { hoverPoint=point; refreshPreview(); return; }
             if(scaleActive) { hoverPoint=point; refreshPreview(); return; }
+            if(rotateActive) { hoverPoint=point; refreshPreview(); return; }
             if (mode == DrawMode::Arc) {
                 hoverPoint = point; refreshPreview(); return;
             }
@@ -1117,7 +1181,7 @@ int main() {
             clipPoints.push_back(point); hoverPoint.reset(); finishClip();
         };
         callbacks.onCancel = [&] {
-            const bool wasTransforming=translationActive||scaleActive;
+            const bool wasTransforming=translationActive||scaleActive||rotateActive;
             cancelTools();
             if (mode == DrawMode::Select && !wasTransforming) scene.clearSelection();
             refreshPreview();
@@ -1142,6 +1206,12 @@ int main() {
                 if(!scaleError.empty()) return std::wstring(L"放缩｜")+scaleError;
                 std::wostringstream out;
                 out<<L"放缩｜比例 ("<<scaleFactorX<<L", "<<scaleFactorY<<L")｜移动预览，单击参考点确认｜Esc取消";
+                return out.str();
+            }
+            if(rotateActive) {
+                if(!rotateError.empty()) return std::wstring(L"旋转｜")+rotateError;
+                std::wostringstream out;
+                out<<L"旋转｜角度 "<<rotateDegrees<<L"°｜移动预览，单击参考点确认｜Esc取消";
                 return out.str();
             }
             if (mode == DrawMode::Select) {
@@ -1202,6 +1272,7 @@ int main() {
         };
         callbacks.instruction = [&]() -> std::wstring {
             if(scaleActive) return L"放缩：指定参考点\n\n移动鼠标预览放缩，\n单击确定参考点。\nEsc / 右键取消。";
+            if(rotateActive) return L"旋转：指定参考点\n\n移动鼠标预览旋转，\n单击确定参考点。\nEsc / 右键取消。";
             if(!translationActive) return {};
             return translationReference
                 ? L"平移：指定目标点\n\n橙色十字为参考点。\n移动预览，单击确认。\nEsc / 右键取消。"
@@ -1250,8 +1321,8 @@ int main() {
         callbacks.documentState = [&] {
             platform::DocumentMenuState state{document.dirty(), document.canUndo(), document.canRedo(),
                 document.path(), document.undoLabel(), document.redoLabel(), currentStyle, currentFill.color};
-            state.canTransform=!scene.selection().empty() && !translationActive && !scaleActive;
-            state.transformActive=translationActive || scaleActive;
+            state.canTransform=!scene.selection().empty() && !translationActive && !scaleActive && !rotateActive;
+            state.transformActive=translationActive || scaleActive || rotateActive;
             bool haveStroke = false, haveFill = false;
             const auto sameColor = [](graphics::Color a, graphics::Color b) {
                 return a.red == b.red && a.green == b.green && a.blue == b.blue;
@@ -1283,6 +1354,7 @@ int main() {
         callbacks.onTranslate = translateSelection;
         callbacks.onTranslateTo = beginTranslation;
         callbacks.onScale = scaleSelection;
+        callbacks.onRotate = rotateSelection;
         callbacks.onNewDocument = [&] {
             document.newDocument(); cancelTools(); mode = DrawMode::Line;
             fillMessage.clear(); redraw(); refreshPreview();

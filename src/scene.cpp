@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
@@ -161,7 +162,7 @@ void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
         const auto* original = prepared.find(c.id);
         if (!original || !std::holds_alternative<LineSegment>(original->geometry) || !ids.insert(c.id).second)
             throw std::invalid_argument("裁剪引用无效");
-        if(!c.transform.isScaleTranslation()) throw std::invalid_argument("当前裁剪结果仅支持平移或放缩矩阵");
+        if(!c.transform.finite() || c.transform.det()==0) throw std::invalid_argument("裁剪结果矩阵必须为有限数值的可逆变换");
         auto raster = c.line ? prepared.rasterize(*c.line,c.transform) : Raster{}; checkBudget(raster);
         prepared.clipped_.push_back({c.id, c.line, std::move(raster),c.transform});
     }
@@ -247,8 +248,77 @@ Scene::Raster Scene::rasterize(const Geometry& geometry, const Affine2D& transfo
     }
     // Uniform/non-uniform axis-aligned scaling. Composition of translations and
     // scalings stays axis-aligned, so a diagonal matrix is the only other case.
-    if(!transform.isScaleTranslation() || transform.a==0 || transform.d==0)
-        throw std::invalid_argument("当前版本仅支持平移和放缩；旋转、错切或零比例尚未接入");
+    if(!transform.isScaleTranslation()) {
+        // General affine (rotation composed with scaling/translation; shear
+        // only arrives through files). Lines/polygons/curves move their control
+        // points exactly; arcs additionally require a similarity so circles
+        // stay circles; region fills resample their saved pixel coverage.
+        if(!transform.finite() || transform.det()==0)
+            throw std::invalid_argument("变换矩阵必须为有限数值且行列式非零");
+        if(const auto* source=std::get_if<RegionFill>(&geometry)) {
+            for(auto span:source->spans) // Validate the original coverage first.
+                if(span.y<0||span.y>=height_||span.xBegin<0||span.xEnd>width_||span.xBegin>=span.xEnd)
+                    throw std::invalid_argument("Invalid region fill span");
+            std::map<int,std::vector<int>> rows;
+            for(const auto& span:source->spans)
+                for(int x=span.xBegin;x<span.xEnd;++x) {
+                    const auto p=pixel(transform.apply({double(x),double(span.y)}));
+                    rows[p.y].push_back(p.x);
+                }
+            Raster result;
+            Layer fill; fill.color=source->color;
+            for(auto& row:rows) {
+                auto& xs=row.second;
+                std::sort(xs.begin(),xs.end());
+                xs.erase(std::unique(xs.begin(),xs.end()),xs.end());
+                for(std::size_t i=0;i<xs.size();) {
+                    std::size_t j=i+1;
+                    while(j<xs.size() && xs[j]==xs[j-1]+1) ++j;
+                    fill.spans.push_back({row.first,xs[i],xs[j-1]+1}); // Half-open [begin,end).
+                    i=j;
+                }
+            }
+            result.stats.spans=fill.spans.size();
+            for(auto span:fill.spans) result.stats.filled+=span.xEnd-span.xBegin;
+            result.layers.push_back(std::move(fill));
+            return result; // Canvas clips display only; source coverage is retained.
+        }
+        const auto placed=[&](Point p){ return pixel(transform.apply({double(p.x),double(p.y)})); };
+        auto displayed=geometry;
+        std::visit([&](auto& g) {
+            using T=std::decay_t<decltype(g)>;
+            if constexpr (std::is_same_v<T,ArcSegment> || std::is_same_v<T,ArcByEndpoints>
+                         || std::is_same_v<T,ArcThroughThreePoints>) {
+                // Non-uniform scaling or shear turns a circular arc into an
+                // ellipse; rotation and uniform scaling keep it a circle.
+                if(!transform.isSimilarity())
+                    throw std::invalid_argument("圆弧暂只支持平移、等比放缩与旋转的组合");
+                if constexpr (std::is_same_v<T,ArcSegment>) {
+                    const double radius=g.radius*transform.uniformScale();
+                    if(!std::isfinite(radius) || radius>std::numeric_limits<int>::max())
+                        throw std::invalid_argument("变换后的圆弧半径超出范围");
+                    const double angle=transform.rotationAngle();
+                    g.center=placed(g.center);
+                    g.radius=static_cast<int>(std::lround(radius));
+                    g.startAngleRad+=angle; g.endAngleRad+=angle;
+                } else if constexpr (std::is_same_v<T,ArcByEndpoints>) {
+                    g.start=placed(g.start); g.end=placed(g.end);
+                    g.radius*=transform.uniformScale();
+                } else {
+                    g.start=placed(g.start); g.end=placed(g.end); g.through=placed(g.through);
+                }
+            } else if constexpr (std::is_same_v<T,LineSegment>) {
+                g.start=placed(g.start); g.end=placed(g.end);
+            } else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>) {
+                for(auto& p:g.vertices) p=placed(p);
+            } else if constexpr (std::is_same_v<T,BezierCurve>) {
+                for(auto& p:g.controlPoints) p=transform.apply(p);
+            }
+        },displayed);
+        return rasterize(displayed);
+    }
+    if(transform.a==0 || transform.d==0)
+        throw std::invalid_argument("比例不能为 0");
     const auto scaled=[&](Point p) { return pixel(transform.apply({double(p.x),double(p.y)})); };
     const bool uniform=transform.isUniformPositiveScale();
     auto displayed=geometry;
@@ -294,8 +364,8 @@ PointD Scene::selectionCentroid() const {
 }
 void Scene::transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation) {
     if(ids.empty()) throw std::invalid_argument("请先选择一个或多个图形");
-    if(!operation.isScaleTranslation() || operation.a==0 || operation.d==0)
-        throw std::invalid_argument("当前版本仅支持有限数值的平移或放缩");
+    if(!operation.finite() || operation.det()==0)
+        throw std::invalid_argument("当前版本仅支持有限数值的可逆变换：平移、放缩或旋转");
     auto state=snapshot();
     std::unordered_set<ObjectId> unique;
     for(auto id:ids) {

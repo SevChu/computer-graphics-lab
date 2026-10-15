@@ -71,10 +71,11 @@ public:
     std::vector<ObjectId> addBatch(std::vector<Geometry> geometry);
     void replace(ObjectId id, Geometry geometry); // Same ID/order; restores source view.
     void replaceBatch(std::vector<std::pair<ObjectId, Geometry>> replacements);
-    // Atomic world-space operation, preserving IDs/styles/clipping. Lab 3.1/3.2
-    // accepts translations and axis-aligned scaling; rotation is still pending.
-    // Unsupported combinations (e.g. non-uniform scaling of arcs, any scaling of
-    // region fills) are rejected as a whole without touching the scene.
+    // Atomic world-space operation, preserving IDs/styles/clipping. Lab 3.1/3.2/3.3
+    // accepts translations, axis-aligned scaling and rotations. Unsupported
+    // combinations (e.g. non-uniform scaling or shear of arcs, scaling of
+    // region fills without resampling) are rejected as a whole without touching
+    // the scene.
     void transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation);
     PointD centroid(ObjectId id) const;
     PointD selectionCentroid() const; // Equal weight for each selected object.

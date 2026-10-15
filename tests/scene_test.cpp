@@ -123,11 +123,22 @@ int main() {
         rejects([&]{moving.transformBatch({segment,99999},Affine2D::translation(10,20));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(1e100,0));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(std::numeric_limits<double>::infinity(),0));});
-        rejects([&]{moving.transformBatch(group,Affine2D::rotation(pi/2));});
-        rejects([&]{moving.transformBatch(group,Affine2D{1,0.5,0.5,1,0,0});});
+        rejects([&]{moving.transformBatch(group,Affine2D::scaling(0,2));});
+        rejects([&]{moving.transformBatch(group,Affine2D{std::numeric_limits<double>::quiet_NaN(),0,0,1,0,0});});
         expect(moving.find(segment)->transform.tx==prior.tx,"invalid batch leaves all transforms unchanged");
+        moving.transformBatch(group,Affine2D::rotation(pi/2));
+        expect(near(moving.centroid(segment).x,220.75)&&near(moving.centroid(segment).y,-255.25),
+            "rotation composes into the transform and moves the centroid exactly");
+        moving.transformBatch(group,Affine2D{1,0.5,0.5,1,0,0});
+        expect(near(moving.centroid(segment).x,93.125)&&near(moving.centroid(segment).y,-144.875),
+            "shear is accepted for lines and polygons by moving their control points");
+        const auto arcPrior=moving.find(semicircle)->transform;
+        rejects([&]{moving.transformBatch({semicircle},Affine2D{1,0.5,0.5,1,0,0});});
+        expect(moving.find(semicircle)->transform.a==arcPrior.a
+            &&moving.find(semicircle)->transform.tx==arcPrior.tx,"shear of arcs is rejected atomically");
+        const auto sheared=moving.find(segment)->transform;
         for(int i=0;i<10;++i) moving.transformBatch(group,Affine2D::translation(0.1,0));
-        expect(near(moving.find(segment)->transform.tx,prior.tx+1),"subpixel translations accumulate without per-edit rounding");
+        expect(near(moving.find(segment)->transform.tx,sheared.tx+1),"subpixel translations accumulate without per-edit rounding");
         moving.render(view,mask); const auto movedPixels=view.pixels(); moving.rebuild(); moving.render(view,mask);
         expect(view.pixels()==movedPixels,"rebuild preserves transformation");
 
@@ -156,6 +167,29 @@ int main() {
         const auto partial=fills.add(Polygon{{{-30,200},{30,200},{30,250},{-30,250}},{},{true,{10,30,50}}});
         fills.transformBatch({partial},Affine2D::translation(100,0));fills.render(view,mask);
         expect(view.getPixel({80,220}).red==10,"translation rerasterizes full polygon rather than shifting viewport-clipped fill");
+        Scene spinning(800,600);
+        const auto block=spinning.add(Polygon{{{100,100},{140,100},{140,120},{100,120}},{},{true,{10,20,30}}});
+        spinning.render(view,mask);
+        expect(view.getPixel({105,115}).red==10 && view.getPixel({120,95}).red!=10,"rotation fixture starts unrotated");
+        spinning.transformBatch({block},around({120,110},Affine2D::rotation(pi/2)));
+        spinning.render(view,mask);
+        expect(view.getPixel({120,95}).red==10 && view.getPixel({105,115}).red!=10,
+            "polygon fill rotates 90 degrees counterclockwise about the pivot");
+        const auto blob=spinning.add(RegionFill{{115,105},{40,50,60},{{105,210,221},{106,210,221}}});
+        spinning.transformBatch({blob},around({210,105},Affine2D::rotation(pi/2)));
+        spinning.render(view,mask);
+        expect(view.getPixel({210,100}).red==40 && view.getPixel({220,105}).red!=40,
+            "region fill rotates by resampling its pixel coverage");
+        const auto wheel=spinning.add(ArcSegment{{400,300},50,0,pi,{}});
+        spinning.transformBatch({wheel},around({400,300},Affine2D::rotation(pi/2)));
+        expect(near(spinning.centroid(wheel).x,400-100/pi)&&near(spinning.centroid(wheel).y,300),
+            "semicircle centroid rotates with the arc");
+        const auto ring=spinning.add(ArcSegment{{400,300},50,0,2*pi,{}});
+        spinning.transformBatch({ring},around({400,300},Affine2D::rotation(pi/3)));
+        expect(near(spinning.centroid(ring).x,400)&&near(spinning.centroid(ring).y,300),
+            "full circle is invariant under rotation about its center");
+        rejects([&]{spinning.transformBatch({wheel},Affine2D::scaling(2,3));});
+        expect(near(spinning.centroid(wheel).x,400-100/pi),"non-uniform scaling of a rotated arc is rejected atomically");
         const auto rotated=around({10,10},Affine2D::rotation(pi/2)).apply({20,10});
         const auto scaled=around({10,10},Affine2D::scaling(2,3)).apply({20,20});
         expect(near(rotated.x,10)&&near(rotated.y,0)&&near(scaled.x,30)&&near(scaled.y,40),"future transforms share composition and arbitrary pivot conventions");

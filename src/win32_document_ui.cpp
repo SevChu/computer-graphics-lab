@@ -16,7 +16,7 @@ namespace {
 enum Command : UINT {
     New = 1000, Open, Save, SaveAs, Close, Undo, Redo,
     StrokeCustom, FillCustom, WidthCustom, Solid, Dash,
-    TranslateInput, TranslateTo, ScaleInput, ScalePivot, Rotate,
+    TranslateInput, TranslateTo, ScaleInput, ScalePivot, RotateInput, RotatePivot,
     StrokeBase = 1100, FillBase = 1200, WidthBase = 1300
 };
 struct Preset { const wchar_t* name; graphics::Color color; };
@@ -264,6 +264,56 @@ INT_PTR CALLBACK scaleProcedure(HWND dialog,UINT message,WPARAM wParam,LPARAM lP
     }
     return FALSE;
 }
+constexpr int kRotateAngle=250,kRotateHelp=251;
+struct RotationValues {
+    WindowCallbacks* callbacks;
+    bool custom, failed=false;
+};
+INT_PTR CALLBACK rotationProcedure(HWND dialog,UINT message,WPARAM wParam,LPARAM lParam) {
+    auto* input=reinterpret_cast<RotationValues*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if(message==WM_INITDIALOG) {
+        input=reinterpret_cast<RotationValues*>(lParam);
+        SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(input));
+        SetWindowTextW(dialog,input->custom ? L"参考点旋转" : L"输入角度");
+        const auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int id,RECT bounds,DWORD ex=0) {
+            MapDialogRect(dialog,&bounds);
+            HWND child=CreateWindowExW(ex,type,text,WS_CHILD|WS_VISIBLE|style,
+                bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+                dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+            if(!child) input->failed=true;
+            else SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+            return child;
+        };
+        control(L"STATIC",input->custom ? L"单位：度，逆时针为正。\n确定后在画布单击参考点；移动鼠标预览，Esc 或右键取消。"
+            : L"单位：度，逆时针为正，可输入负数和小数。\n默认参考点为图形重心。",0,kRotateHelp,{10,8,290,44});
+        control(L"STATIC",L"旋转角度",0,252,{10,53,80,70});
+        HWND first=control(L"EDIT",L"90",WS_TABSTOP|ES_AUTOHSCROLL,kRotateAngle,{95,50,290,70},WS_EX_CLIENTEDGE);
+        SendMessageW(first,EM_SETLIMITTEXT,64,0);
+        control(L"BUTTON",L"确定",WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,{175,92,230,111});
+        control(L"BUTTON",L"取消",WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,{237,92,290,111});
+        if(input->failed) { EndDialog(dialog,-1); return TRUE; }
+        SendMessageW(dialog,DM_SETDEFID,IDOK,0); SetFocus(first); SendMessageW(first,EM_SETSEL,0,-1);
+        return FALSE;
+    }
+    if(!input) return FALSE;
+    if(message==WM_CLOSE || (message==WM_COMMAND && LOWORD(wParam)==IDCANCEL)) {
+        EndDialog(dialog,IDCANCEL); return TRUE;
+    }
+    if(message==WM_COMMAND && LOWORD(wParam)==IDOK) {
+        try {
+            wchar_t buffer[80]{}; GetDlgItemTextW(dialog,kRotateAngle,buffer,80);
+            std::wistringstream in(buffer); in.imbue(std::locale::classic());
+            double degrees=0;
+            if(!(in>>degrees) || !(in>>std::ws).eof() || !std::isfinite(degrees))
+                throw std::invalid_argument("请输入有效的角度数值，可使用负数和小数。");
+            input->callbacks->onRotate(degrees,
+                input->custom ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
+            EndDialog(dialog,IDOK);
+        } catch(const std::exception& e) { SetDlgItemTextW(dialog,kRotateHelp,wide(e.what()).c_str()); }
+        return TRUE;
+    }
+    return FALSE;
+}
 } // namespace
 
 // Common dialogs run nested message loops. Keep queued console commands out of
@@ -306,7 +356,8 @@ Win32DocumentUi::Win32DocumentUi(HWND owner, WindowCallbacks& callbacks, UINT re
     item(translation_,TranslateInput,L"输入位移…"); item(translation_,TranslateTo,L"参考点移至…");
     scale_=submenu(transforms_,L"放缩");
     item(scale_,ScaleInput,L"输入比例…"); item(scale_,ScalePivot,L"参考点放缩…");
-    item(transforms_,Rotate,L"旋转"); enable(transforms_,Rotate,false);
+    rotation_=submenu(transforms_,L"旋转");
+    item(rotation_,RotateInput,L"输入角度…"); item(rotation_,RotatePivot,L"参考点旋转…");
     constexpr BYTE ctrl = FVIRTKEY | FCONTROL, shiftCtrl = FVIRTKEY | FCONTROL | FSHIFT;
     ACCEL keys[] = {{ctrl,'N',New}, {ctrl,'O',Open}, {shiftCtrl,'S',SaveAs}, {ctrl,'S',Save},
         {shiftCtrl,'Z',Redo}, {ctrl,'Z',Undo}, {ctrl,'Y',Redo}, {ctrl,'W',Close}};
@@ -333,6 +384,8 @@ void Win32DocumentUi::refreshMenus() {
     enable(translation_,TranslateTo,!busy_ && state.canTransform && bool(callbacks_.onTranslateTo));
     enable(scale_,ScaleInput,!busy_ && state.canTransform && bool(callbacks_.onScale));
     enable(scale_,ScalePivot,!busy_ && state.canTransform && bool(callbacks_.onScale));
+    enable(rotation_,RotateInput,!busy_ && state.canTransform && bool(callbacks_.onRotate));
+    enable(rotation_,RotatePivot,!busy_ && state.canTransform && bool(callbacks_.onRotate));
     enable(file_, Open, !busy_ && bool(callbacks_.onOpenDocument));
     enable(file_, Save, !busy_ && bool(callbacks_.onSaveDocument));
     enable(file_, SaveAs, !busy_ && bool(callbacks_.onSaveDocument));
@@ -440,7 +493,7 @@ bool Win32DocumentUi::handleCommand(UINT command) {
     const bool stroke = command >= StrokeBase && command < StrokeBase+std::size(kColors);
     const bool fill = command >= FillBase && command < FillBase+std::size(kColors);
     const bool width = command >= WidthBase && command < WidthBase+std::size(kWidths);
-    if (!(command >= New && command <= Rotate) && !stroke && !fill && !width) return false;
+    if (!(command >= New && command <= RotatePivot) && !stroke && !fill && !width) return false;
     if (busy_) return true;
     if (command == Close) { SendMessageW(owner_, WM_CLOSE, 0, 0); return true; }
     Interaction interaction(*this);
@@ -472,6 +525,10 @@ bool Win32DocumentUi::handleCommand(UINT command) {
         case ScaleInput: case ScalePivot:
             if(callbacks_.documentState && callbacks_.documentState().canTransform
                && callbacks_.onScale) chooseScale(command==ScalePivot);
+            break;
+        case RotateInput: case RotatePivot:
+            if(callbacks_.documentState && callbacks_.documentState().canTransform
+               && callbacks_.onRotate) chooseRotation(command==RotatePivot);
             break;
         default: break;
         }
@@ -505,5 +562,18 @@ void Win32DocumentUi::chooseScale(bool custom) {
     const auto result=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,owner_,
         scaleProcedure,reinterpret_cast<LPARAM>(&input));
     if(result==-1 || result==0 || input.failed) throw std::runtime_error("无法创建放缩输入框");
+}
+void Win32DocumentUi::chooseRotation(bool custom) {
+    struct alignas(DWORD) EmptyDialog {
+        DLGTEMPLATE dialog;
+        WORD menu=0,windowClass=0,title=0;
+    } layout{};
+    static_assert(offsetof(EmptyDialog,menu)==sizeof(DLGTEMPLATE),"dialog arrays must follow header");
+    layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;
+    layout.dialog.cx=300; layout.dialog.cy=121;
+    RotationValues input{&callbacks_,custom};
+    const auto result=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,owner_,
+        rotationProcedure,reinterpret_cast<LPARAM>(&input));
+    if(result==-1 || result==0 || input.failed) throw std::runtime_error("无法创建旋转输入框");
 }
 } // namespace platform

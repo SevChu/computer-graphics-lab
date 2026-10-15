@@ -55,6 +55,9 @@ struct WindowCallbacks {
     // Scaling about a reference point: Centroid applies immediately, Custom
     // starts the mouse reference-point interaction with these factors.
     std::function<void(double, double, graphics::ReferencePointMode)> onScale;
+    // Rotation by degrees (positive is visually counterclockwise): Centroid
+    // applies immediately, Custom starts the mouse reference-point interaction.
+    std::function<void(double, graphics::ReferencePointMode)> onRotate;
     std::function<void(graphics::Point)> onCanvasClick;
     // Shift state for selection; falls back to onCanvasClick when absent.
     std::function<void(graphics::Point, bool)> onCanvasModifiedClick;
