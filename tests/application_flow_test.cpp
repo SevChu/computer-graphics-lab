@@ -490,6 +490,24 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     expect(rejected&&canvas.pixels()==customMove,"invalid displacement leaves entire edit unchanged");
     cb.onTranslateTo(graphics::ReferencePointMode::Custom);cb.onToolSelected(lineId);
     expect(!cb.documentState().transformActive&&canvas.pixels()==customMove,"tool change cancels translation draft");
+    cb.onInput("c");cb.onInput("line");
+    cb.onInput("100 100 200 100");cb.onInput("100 200 200 200");
+    cb.onInput("select");cb.onCanvasModifiedClick({150,100},false);cb.onCanvasModifiedClick({150,200},true);
+    expect(bool(cb.onScale)&&cb.documentState().canTransform,"scaling callback exists and selection enables the menu");
+    const auto preScale=canvas.pixels();
+    cb.onScale(2,2,graphics::ReferencePointMode::Centroid);
+    expect(pixel(100,50)==0&&pixel(100,250)==0&&pixel(100,100)==0xFFFFFF
+        &&cb.documentState().undoLabel=="放缩","centroid scaling moves all selected shapes in one 放缩 edit");
+    cb.onUndoEdit();
+    expect(canvas.pixels()==preScale&&cb.documentState().canRedo,"one undo restores pre-scale pixels and keeps redo");
+    cb.onScale(2,2,graphics::ReferencePointMode::Custom);
+    expect(cb.documentState().transformActive&&!cb.documentState().canTransform,"custom scaling awaits a pivot");
+    cb.onCanvasMove(graphics::Point{0,0});
+    expect(canvas.pixels()==preScale&&cb.displayCanvas().pixels()!=preScale,"scaling preview does not mutate committed pixels");
+    cb.onCancel();
+    expect(canvas.pixels()==preScale&&titleHas(L"已选 2 个"),"cancel keeps selection and prior pixels");
+    bool scaleRejected=false;try {cb.onScale(0,2,graphics::ReferencePointMode::Centroid);} catch(const std::exception&) {scaleRejected=true;}
+    expect(scaleRejected&&canvas.pixels()==preScale,"zero scale factor leaves the edit unchanged");
     expect(!cb.onInput("q"), "q must request window shutdown");
     std::cout << "Application callback integration passed.\n";
 }

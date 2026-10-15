@@ -102,7 +102,17 @@ int main() {
         expect(canvas.pixels()==translatedPixels&&reloaded.snapshot().clipped[0].transform.ty==20.75,"file preserves floating transforms of source and clipped view");
         auto legacy=decodeDocument("CGLDOC 1 CANVAS 800 600 NEXT_ID 2 DEFAULT STROKE 0 0 0 1 solid FILL 0 0 0 0 OBJECTS 1 OBJECT 1 LINE 10 10 100 10 STROKE 0 0 0 1 solid CLIPPED 0 END");
         reloaded.restore(legacy.scene);expect(reloaded.find(1)->transform.isIdentity(),"legacy v1 opens with identity transforms");
-        rejects([&]{decodeDocument("CGLDOC 2 CANVAS 800 600 NEXT_ID 2 DEFAULT STROKE 0 0 0 1 solid FILL 0 0 0 0 OBJECTS 1 OBJECT 1 LINE 10 10 100 10 STROKE 0 0 0 1 solid MATRIX 2 0 0 1 0 0 CLIPPED 0 END");});
+        rejects([&]{decodeDocument("CGLDOC 2 CANVAS 800 600 NEXT_ID 2 DEFAULT STROKE 0 0 0 1 solid FILL 0 0 0 0 OBJECTS 1 OBJECT 1 LINE 10 10 100 10 STROKE 0 0 0 1 solid MATRIX 0 1 -1 0 0 0 CLIPPED 0 END");});
+        const auto scaledFile=decodeDocument("CGLDOC 2 CANVAS 800 600 NEXT_ID 2 DEFAULT STROKE 0 0 0 1 solid FILL 0 0 0 0 OBJECTS 1 OBJECT 1 LINE 10 10 100 10 STROKE 0 0 0 1 solid MATRIX 2 0 0 3 0 0 CLIPPED 0 END");
+        expect(scaledFile.scene.objects[0].transform.a==2&&scaledFile.scene.objects[0].transform.d==3,"file accepts axis-aligned scaling transforms");
+        Document scaledDoc(800,600);
+        const auto gear=scaledDoc.scene().add(LineSegment{{100,100},{200,100},{}});scaledDoc.commit("line");
+        scaledDoc.scene().select({gear});
+        scaledDoc.transformObjects({gear},Affine2D::scaling(2,3));
+        expect(scaledDoc.scene().find(gear)->transform.a==2&&scaledDoc.scene().find(gear)->transform.d==3
+            &&scaledDoc.undoLabel()=="放缩","scaling stores an exact transform and uses the scaling history label");
+        expect(scaledDoc.undo()&&scaledDoc.scene().find(gear)->transform.isIdentity()
+            &&scaledDoc.redo()&&scaledDoc.scene().find(gear)->transform.d==3,"scaling undo/redo restores the exact matrix");
         doc.newDocument();expect(!doc.dirty()&&!doc.canUndo()&&!doc.canRedo()&&doc.path().empty(),"new resets history and file identity");
         std::filesystem::remove_all(root);
         std::cout<<"Document tests passed: multi-step redo, branching, savepoints, styles, file roundtrip and atomic failures.\n";

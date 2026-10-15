@@ -113,11 +113,18 @@ int main() {
         moving.transformBatch(group,translationTo(moving.selectionCentroid(),{200.25,180.75}));
         expect(near(moving.selectionCentroid().x,200.25)&&near(moving.selectionCentroid().y,180.75),"reference maps to exact floating target");
         expect(std::get<LineSegment>(moving.find(segment)->geometry).start.x==100,"transform never overwrites source geometry");
+        moving.transformBatch(group,Affine2D::scaling(2,2));
+        expect(near(moving.find(segment)->transform.a,2)&&near(moving.find(segment)->transform.d,2)
+            &&std::get<LineSegment>(moving.find(segment)->geometry).start.x==100
+            &&std::get<LineSegment>(moving.find(segment)->geometry).end.x==200,
+            "axis-aligned scaling composes into the transform while source geometry stays intact");
+        moving.transformBatch(group,Affine2D::scaling(0.5,0.5));
         const auto prior=moving.find(segment)->transform;
         rejects([&]{moving.transformBatch({segment,99999},Affine2D::translation(10,20));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(1e100,0));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(std::numeric_limits<double>::infinity(),0));});
-        rejects([&]{moving.transformBatch(group,Affine2D::scaling(2,2));});
+        rejects([&]{moving.transformBatch(group,Affine2D::rotation(pi/2));});
+        rejects([&]{moving.transformBatch(group,Affine2D{1,0.5,0.5,1,0,0});});
         expect(moving.find(segment)->transform.tx==prior.tx,"invalid batch leaves all transforms unchanged");
         for(int i=0;i<10;++i) moving.transformBatch(group,Affine2D::translation(0.1,0));
         expect(near(moving.find(segment)->transform.tx,prior.tx+1),"subpixel translations accumulate without per-edit rounding");

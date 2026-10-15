@@ -161,7 +161,7 @@ void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
         const auto* original = prepared.find(c.id);
         if (!original || !std::holds_alternative<LineSegment>(original->geometry) || !ids.insert(c.id).second)
             throw std::invalid_argument("裁剪引用无效");
-        if(!c.transform.isTranslation()) throw std::invalid_argument("当前裁剪结果仅支持平移矩阵");
+        if(!c.transform.isScaleTranslation()) throw std::invalid_argument("当前裁剪结果仅支持平移或放缩矩阵");
         auto raster = c.line ? prepared.rasterize(*c.line,c.transform) : Raster{}; checkBudget(raster);
         prepared.clipped_.push_back({c.id, c.line, std::move(raster),c.transform});
     }
@@ -218,30 +218,66 @@ Scene::Raster Scene::rasterize(const Geometry& geometry) const {
     return result;
 }
 Scene::Raster Scene::rasterize(const Geometry& geometry, const Affine2D& transform) const {
-    if(!transform.isTranslation()) throw std::invalid_argument("当前版本仅支持平移；放缩和旋转尚未接入");
-    // Pixel offset is derived afresh from the accumulated floating transform.
-    const auto offset=pixel({transform.tx,transform.ty});
-    const auto shifted=[&](Point p) { return pixel({double(p.x)+offset.x,double(p.y)+offset.y}); };
-    if(std::holds_alternative<RegionFill>(geometry)) {
-        auto result=rasterize(geometry); // Validate original spans before shifting.
-        for(auto& layer:result.layers) for(auto& span:layer.spans) {
-            const auto a=shifted({span.xBegin,span.y}),b=shifted({span.xEnd,span.y});
-            span={a.y,a.x,b.x};
+    if(transform.isTranslation()) {
+        // Pixel offset is derived afresh from the accumulated floating transform.
+        const auto offset=pixel({transform.tx,transform.ty});
+        const auto shifted=[&](Point p) { return pixel({double(p.x)+offset.x,double(p.y)+offset.y}); };
+        if(std::holds_alternative<RegionFill>(geometry)) {
+            auto result=rasterize(geometry); // Validate original spans before shifting.
+            for(auto& layer:result.layers) for(auto& span:layer.spans) {
+                const auto a=shifted({span.xBegin,span.y}),b=shifted({span.xEnd,span.y});
+                span={a.y,a.x,b.x};
+            }
+            return result; // Canvas clips display only; source coverage is retained.
         }
-        return result; // Canvas clips display only; source coverage is retained.
+        auto displayed=geometry;
+        std::visit([&](auto& g) {
+            using T=std::decay_t<decltype(g)>;
+            if constexpr (std::is_same_v<T,LineSegment> || std::is_same_v<T,ArcByEndpoints>) {
+                g.start=shifted(g.start); g.end=shifted(g.end);
+            } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
+                g.start=shifted(g.start); g.end=shifted(g.end); g.through=shifted(g.through);
+            } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
+            else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
+                for(auto& p:g.vertices) p=shifted(p);
+            else if constexpr (std::is_same_v<T,BezierCurve>)
+                for(auto& p:g.controlPoints) p=transform.apply(p);
+        },displayed);
+        return rasterize(displayed);
     }
+    // Uniform/non-uniform axis-aligned scaling. Composition of translations and
+    // scalings stays axis-aligned, so a diagonal matrix is the only other case.
+    if(!transform.isScaleTranslation() || transform.a==0 || transform.d==0)
+        throw std::invalid_argument("当前版本仅支持平移和放缩；旋转、错切或零比例尚未接入");
+    const auto scaled=[&](Point p) { return pixel(transform.apply({double(p.x),double(p.y)})); };
+    const bool uniform=transform.isUniformPositiveScale();
     auto displayed=geometry;
     std::visit([&](auto& g) {
         using T=std::decay_t<decltype(g)>;
-        if constexpr (std::is_same_v<T,LineSegment> || std::is_same_v<T,ArcByEndpoints>) {
-            g.start=shifted(g.start); g.end=shifted(g.end);
-        } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
-            g.start=shifted(g.start); g.end=shifted(g.end); g.through=shifted(g.through);
-        } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
-        else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
-            for(auto& p:g.vertices) p=shifted(p);
-        else if constexpr (std::is_same_v<T,BezierCurve>)
+        if constexpr (std::is_same_v<T,RegionFill>) {
+            // Scaling a saved pixel coverage needs resampling, which is not supported yet.
+            throw std::invalid_argument("独立区域填充暂不支持放缩");
+        } else if constexpr (std::is_same_v<T,ArcSegment> || std::is_same_v<T,ArcByEndpoints>
+                             || std::is_same_v<T,ArcThroughThreePoints>) {
+            // Non-uniform scaling turns a circular arc into an ellipse; keep it a circle.
+            if(!uniform) throw std::invalid_argument("圆弧暂只支持等比且倍数为正的放缩");
+            if constexpr (std::is_same_v<T,ArcSegment>) {
+                const double radius=g.radius*transform.a;
+                if(!std::isfinite(radius) || radius>std::numeric_limits<int>::max())
+                    throw std::invalid_argument("放缩后的圆弧半径超出范围");
+                g.center=scaled(g.center); g.radius=static_cast<int>(std::lround(radius));
+            } else if constexpr (std::is_same_v<T,ArcByEndpoints>) {
+                g.start=scaled(g.start); g.end=scaled(g.end); g.radius*=transform.a;
+            } else {
+                g.start=scaled(g.start); g.end=scaled(g.end); g.through=scaled(g.through);
+            }
+        } else if constexpr (std::is_same_v<T,LineSegment>) {
+            g.start=scaled(g.start); g.end=scaled(g.end);
+        } else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>) {
+            for(auto& p:g.vertices) p=scaled(p);
+        } else if constexpr (std::is_same_v<T,BezierCurve>) {
             for(auto& p:g.controlPoints) p=transform.apply(p);
+        }
     },displayed);
     return rasterize(displayed);
 }
@@ -258,7 +294,8 @@ PointD Scene::selectionCentroid() const {
 }
 void Scene::transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation) {
     if(ids.empty()) throw std::invalid_argument("请先选择一个或多个图形");
-    if(!operation.isTranslation()) throw std::invalid_argument("当前版本仅支持有限数值的平移");
+    if(!operation.isScaleTranslation() || operation.a==0 || operation.d==0)
+        throw std::invalid_argument("当前版本仅支持有限数值的平移或放缩");
     auto state=snapshot();
     std::unordered_set<ObjectId> unique;
     for(auto id:ids) {

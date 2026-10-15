@@ -16,6 +16,12 @@ struct Affine2D {
             && std::isfinite(d) && std::isfinite(tx) && std::isfinite(ty);
     }
     bool isTranslation() const { return finite() && a==1 && b==0 && c==0 && d==1; }
+    // Pure axis-aligned scaling (plus translation): no rotation or shear.
+    // Composition of translations and scalings always stays in this family.
+    bool isScaleTranslation() const { return finite() && b==0 && c==0; }
+    bool isUniformPositiveScale() const {
+        return isScaleTranslation() && a>0 && a==d;
+    }
     bool isIdentity() const { return isTranslation() && tx==0 && ty==0; }
     static Affine2D translation(double dx, double dy) { return {1,0,0,1,dx,dy}; }
     static Affine2D scaling(double sx, double sy) { return {sx,0,0,sy,0,0}; }

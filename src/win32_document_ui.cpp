@@ -16,7 +16,7 @@ namespace {
 enum Command : UINT {
     New = 1000, Open, Save, SaveAs, Close, Undo, Redo,
     StrokeCustom, FillCustom, WidthCustom, Solid, Dash,
-    TranslateInput, TranslateTo, Scale, Rotate,
+    TranslateInput, TranslateTo, ScaleInput, ScalePivot, Rotate,
     StrokeBase = 1100, FillBase = 1200, WidthBase = 1300
 };
 struct Preset { const wchar_t* name; graphics::Color color; };
@@ -209,6 +209,61 @@ INT_PTR CALLBACK translationProcedure(HWND dialog, UINT message, WPARAM wParam, 
     }
     return FALSE;
 }
+constexpr int kScaleX=240,kScaleY=241,kScaleHelp=242;
+struct ScaleValues {
+    WindowCallbacks* callbacks;
+    bool custom, failed=false;
+};
+INT_PTR CALLBACK scaleProcedure(HWND dialog,UINT message,WPARAM wParam,LPARAM lParam) {
+    auto* input=reinterpret_cast<ScaleValues*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if(message==WM_INITDIALOG) {
+        input=reinterpret_cast<ScaleValues*>(lParam);
+        SetWindowLongPtrW(dialog,DWLP_USER,reinterpret_cast<LONG_PTR>(input));
+        SetWindowTextW(dialog,input->custom ? L"参考点放缩" : L"输入比例");
+        const auto control=[&](const wchar_t* type,const wchar_t* text,DWORD style,int id,RECT bounds,DWORD ex=0) {
+            MapDialogRect(dialog,&bounds);
+            HWND child=CreateWindowExW(ex,type,text,WS_CHILD|WS_VISIBLE|style,
+                bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+                dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+            if(!child) input->failed=true;
+            else SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+            return child;
+        };
+        control(L"STATIC",input->custom ? L"确定后在画布单击参考点。\n移动鼠标预览；Esc 或右键取消。"
+            : L"倍数：1 保持不变，大于 1 放大，小于 1 缩小。\n可输入正数或负数，支持小数。",0,kScaleHelp,{10,8,290,44});
+        control(L"STATIC",L"水平比例 sx",0,230,{10,49,90,66});
+        control(L"STATIC",L"垂直比例 sy",0,231,{10,77,90,94});
+        HWND first=control(L"EDIT",L"1",WS_TABSTOP|ES_AUTOHSCROLL,kScaleX,{95,46,290,66},WS_EX_CLIENTEDGE);
+        HWND second=control(L"EDIT",L"1",WS_TABSTOP|ES_AUTOHSCROLL,kScaleY,{95,74,290,94},WS_EX_CLIENTEDGE);
+        SendMessageW(first,EM_SETLIMITTEXT,64,0); SendMessageW(second,EM_SETLIMITTEXT,64,0);
+        control(L"BUTTON",L"确定",WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,{175,108,230,127});
+        control(L"BUTTON",L"取消",WS_TABSTOP|BS_PUSHBUTTON,IDCANCEL,{237,108,290,127});
+        if(input->failed) { EndDialog(dialog,-1); return TRUE; }
+        SendMessageW(dialog,DM_SETDEFID,IDOK,0); SetFocus(first); SendMessageW(first,EM_SETSEL,0,-1);
+        return FALSE;
+    }
+    if(!input) return FALSE;
+    if(message==WM_CLOSE || (message==WM_COMMAND && LOWORD(wParam)==IDCANCEL)) {
+        EndDialog(dialog,IDCANCEL); return TRUE;
+    }
+    if(message==WM_COMMAND && LOWORD(wParam)==IDOK) {
+        try {
+            double values[2]{};
+            for(int i=0;i<2;++i) {
+                wchar_t buffer[80]{}; GetDlgItemTextW(dialog,kScaleX+i,buffer,80);
+                std::wistringstream in(buffer); in.imbue(std::locale::classic());
+                if(!(in>>values[i]) || !(in>>std::ws).eof() || !std::isfinite(values[i]))
+                    throw std::invalid_argument("请输入有效的比例数值，可使用负数和小数。");
+                if(values[i]==0) throw std::invalid_argument("比例不能为 0。");
+            }
+            input->callbacks->onScale(values[0],values[1],
+                input->custom ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
+            EndDialog(dialog,IDOK);
+        } catch(const std::exception& e) { SetDlgItemTextW(dialog,kScaleHelp,wide(e.what()).c_str()); }
+        return TRUE;
+    }
+    return FALSE;
+}
 } // namespace
 
 // Common dialogs run nested message loops. Keep queued console commands out of
@@ -249,8 +304,9 @@ Win32DocumentUi::Win32DocumentUi(HWND owner, WindowCallbacks& callbacks, UINT re
     transforms_=submenu(root.value,L"变换(&T)");
     translation_=submenu(transforms_,L"平移");
     item(translation_,TranslateInput,L"输入位移…"); item(translation_,TranslateTo,L"参考点移至…");
-    item(transforms_,Scale,L"放缩"); item(transforms_,Rotate,L"旋转");
-    enable(transforms_,Scale,false); enable(transforms_,Rotate,false);
+    scale_=submenu(transforms_,L"放缩");
+    item(scale_,ScaleInput,L"输入比例…"); item(scale_,ScalePivot,L"参考点放缩…");
+    item(transforms_,Rotate,L"旋转"); enable(transforms_,Rotate,false);
     constexpr BYTE ctrl = FVIRTKEY | FCONTROL, shiftCtrl = FVIRTKEY | FCONTROL | FSHIFT;
     ACCEL keys[] = {{ctrl,'N',New}, {ctrl,'O',Open}, {shiftCtrl,'S',SaveAs}, {ctrl,'S',Save},
         {shiftCtrl,'Z',Redo}, {ctrl,'Z',Undo}, {ctrl,'Y',Redo}, {ctrl,'W',Close}};
@@ -275,6 +331,8 @@ void Win32DocumentUi::refreshMenus() {
     enable(file_, New, !busy_ && bool(callbacks_.onNewDocument));
     enable(translation_,TranslateInput,!busy_ && state.canTransform && bool(callbacks_.onTranslate));
     enable(translation_,TranslateTo,!busy_ && state.canTransform && bool(callbacks_.onTranslateTo));
+    enable(scale_,ScaleInput,!busy_ && state.canTransform && bool(callbacks_.onScale));
+    enable(scale_,ScalePivot,!busy_ && state.canTransform && bool(callbacks_.onScale));
     enable(file_, Open, !busy_ && bool(callbacks_.onOpenDocument));
     enable(file_, Save, !busy_ && bool(callbacks_.onSaveDocument));
     enable(file_, SaveAs, !busy_ && bool(callbacks_.onSaveDocument));
@@ -411,6 +469,10 @@ bool Win32DocumentUi::handleCommand(UINT command) {
             if(callbacks_.documentState && callbacks_.documentState().canTransform
                && callbacks_.onTranslate && callbacks_.onTranslateTo) chooseTranslation(command==TranslateTo);
             break;
+        case ScaleInput: case ScalePivot:
+            if(callbacks_.documentState && callbacks_.documentState().canTransform
+               && callbacks_.onScale) chooseScale(command==ScalePivot);
+            break;
         default: break;
         }
     } catch (const std::exception& error) { showError(error); }
@@ -430,5 +492,18 @@ void Win32DocumentUi::chooseTranslation(bool reference) {
     if(result==-1 || result==0 || input.failed) throw std::runtime_error("无法创建平移输入框");
     if(result==IDOK && reference) callbacks_.onTranslateTo(input.custom
         ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
+}
+void Win32DocumentUi::chooseScale(bool custom) {
+    struct alignas(DWORD) EmptyDialog {
+        DLGTEMPLATE dialog;
+        WORD menu=0,windowClass=0,title=0;
+    } layout{};
+    static_assert(offsetof(EmptyDialog,menu)==sizeof(DLGTEMPLATE),"dialog arrays must follow header");
+    layout.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;
+    layout.dialog.cx=300; layout.dialog.cy=137;
+    ScaleValues input{&callbacks_,custom};
+    const auto result=DialogBoxIndirectParamW(GetModuleHandleW(nullptr),&layout.dialog,owner_,
+        scaleProcedure,reinterpret_cast<LPARAM>(&input));
+    if(result==-1 || result==0 || input.failed) throw std::runtime_error("无法创建放缩输入框");
 }
 } // namespace platform
