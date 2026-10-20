@@ -1,4 +1,5 @@
 #include "interaction/curve_editor.hpp"
+#include "interaction/join_tool.hpp"
 #include <iostream>
 #include <random>
 #include <limits>
@@ -62,6 +63,51 @@ int main() {
     auto bad=spline;bad.knots[4]=.4;rejects([&]{doc.scene().add(bad);});
     auto line=doc.scene().add(LineSegment{{0,0},{300,0},{}});doc.scene().clipLines(RectD{100,0,200,100});
     editor.setPoint(id,1,{320,220});require(doc.scene().hasClipping()&&doc.scene().snapshot().clipped.front().id==line,"editing curve preserves unrelated clipping");
+    // Compare transformed source curves with independently transformed controls.
+    for(bool useSpline:{false,true}) {
+        Document transformed(800,600);interaction::CurveEditor edit(transformed);
+        Geometry g=BezierCurve{{{100,200},{140,80},{240,100},{300,220}},{}};
+        if(useSpline) g=BSplineCurve{{{100,200},{140,80},{240,100},{300,220}},2,uniformClampedKnots(4,2),{}};
+        auto object=transformed.scene().add(g);transformed.commit("curve");transformed.scene().select({object});
+        const auto matrix=around({200,200},Affine2D::rotation(.4))*around({200,200},Affine2D::scaling(-1.5,.7));
+        transformed.transformObjects({object},matrix);
+        auto expected=g;
+        std::visit([&](auto& curve) {
+            using T=std::decay_t<decltype(curve)>;
+            if constexpr(std::is_same_v<T,BezierCurve>||std::is_same_v<T,BSplineCurve>)
+                for(auto& cp:curve.controlPoints) cp=matrix.apply(cp);
+        },expected);
+        Scene reference(800,600);auto rid=reference.add(expected);
+        Canvas actual(800,600),wanted(800,600),boundary(800,600);
+        transformed.scene().render(actual,boundary);reference.render(wanted,boundary);
+        require(actual.pixels()==wanted.pixels(),"scale/rotate/mirror both curve types from source");
+        require(near(transformed.scene().centroid(object),reference.centroid(rid)),"world arc-length centroid after nonuniform scale");
+        auto pos=matrix.apply({140,80});
+        require(edit.press({int(std::lround(pos.x)),int(std::lround(pos.y))}),"transformed handle hit");
+        edit.move(Point{320,180});require(edit.dragging(),"transformed drag remains active");edit.release();
+        require(near(edit.state().position,{320,180}),"inverse affine maps dragged handle exactly");
+        transformed.undo();transformed.scene().render(actual,boundary);
+        require(actual.pixels()==wanted.pixels(),"one undo restores transformed control geometry");
+        auto saved=decodeDocument(encodeDocument({transformed.scene().snapshot(),transformed.stroke(),transformed.fill()}));
+        Scene reopened(800,600);reopened.restore(saved.scene);reopened.render(actual,boundary);
+        require(actual.pixels()==wanted.pixels(),"v2/v3 affine curve roundtrip");
+    }
+    Document joined(800,600);interaction::JoinTool join(joined);
+    auto first=joined.scene().add(LineSegment{{20,30},{120,30},{}});
+    auto second=joined.scene().add(BezierCurve{{{300,200},{350,100},{400,200}},{}});
+    joined.commit("fixtures");join.begin();require(!join.click({119,32}),"source snapped without commit");
+    auto before=encodeDocument({joined.scene().snapshot(),joined.stroke(),joined.fill()});
+    join.move(Point{300,201});Canvas preview(800,600);join.overlay(preview);
+    require(before==encodeDocument({joined.scene().snapshot(),joined.stroke(),joined.fill()}),"join preview preserves source document");
+    join.cancel();require(!join.active&&!joined.canRedo(),"cancel never creates history");
+    join.byCoordinates(first,{120,30},second,{300,200});
+    require(joined.undoLabel()=="拼接"&&near(joined.scene().find(first)->transform.apply({120,30}),{300,200}),"only source translated to target");
+    require(joined.scene().find(second)->transform.isIdentity(),"target fixed");
+    joined.undo();require(joined.scene().find(first)->transform.isIdentity()
+        &&joined.scene().selection()==std::vector<ObjectId>{first},"joining is one undo step and preserves source selection");
+    rejects([&]{join.byCoordinates(first,{120,30},first,{20,30});});
+    rejects([&]{join.byCoordinates(first,{500,500},second,{300,200});});
+    require(joined.canRedo(),"invalid join preserves redo");
     std::cout<<"Curve tests passed: degree 1..7, independent basis comparison, raster continuity, degeneracy, transactional drag, transform editing, history and v3 persistence.\n";
  } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

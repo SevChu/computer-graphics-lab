@@ -38,7 +38,7 @@ struct DocumentMenuState {
     graphics::StrokeStyle stroke{};
     graphics::Color fillColor{};
     bool mixedColor = false, mixedWidth = false, mixedLineStyle = false, mixedFill = false;
-    bool canTransform = false, transformActive = false;
+    bool canTransform = false, transformActive = false, canJoin = false;
 };
 
 // The window reports input; the application decides what that input means.
@@ -53,8 +53,15 @@ struct WindowCallbacks {
     std::function<void(graphics::Color)> onStrokeColor, onFillColor;
     std::function<void(int)> onStrokeWidth;
     std::function<void(graphics::LineStyle)> onLineStyle;
+    std::function<void()> onJoin;
     std::function<void(double, double)> onTranslate;
     std::function<void(graphics::ReferencePointMode)> onTranslateTo;
+    // Scaling about a reference point: Centroid applies immediately, Custom
+    // starts the mouse reference-point interaction with these factors.
+    std::function<void(double, double, graphics::ReferencePointMode)> onScale;
+    // Rotation by degrees (positive is visually counterclockwise): Centroid
+    // applies immediately, Custom starts the mouse reference-point interaction.
+    std::function<void(double, graphics::ReferencePointMode)> onRotate;
     std::function<void(graphics::Point)> onCanvasClick;
     // Shift state for selection; falls back to onCanvasClick when absent.
     std::function<void(graphics::Point, bool)> onCanvasModifiedClick;

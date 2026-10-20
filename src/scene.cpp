@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
@@ -127,7 +128,7 @@ void Scene::restore(const SceneState& state, bool preserveIdHighWater) {
         const auto* original = prepared.find(c.id);
         if (!original || !std::holds_alternative<LineSegment>(original->geometry) || !ids.insert(c.id).second)
             throw std::invalid_argument("裁剪引用无效");
-        if(!c.transform.isTranslation()) throw std::invalid_argument("当前裁剪结果仅支持平移矩阵");
+        if(!c.transform.invertible()) throw std::invalid_argument("裁剪结果矩阵必须为有限数值的可逆变换");
         auto raster = c.line ? prepared.rasterize(*c.line,c.transform) : Raster{}; checkBudget(raster);
         prepared.clipped_.push_back({c.id, c.line, std::move(raster),c.transform});
     }
@@ -185,36 +186,110 @@ Scene::Raster Scene::rasterize(const Geometry& geometry) const {
     return result;
 }
 Scene::Raster Scene::rasterize(const Geometry& geometry, const Affine2D& transform) const {
-    if(!transform.isTranslation()) throw std::invalid_argument("当前版本仅支持平移；放缩和旋转尚未接入");
-    // Pixel offset is derived afresh from the accumulated floating transform.
-    const auto offset=pixel({transform.tx,transform.ty});
-    const auto shifted=[&](Point p) { return pixel({double(p.x)+offset.x,double(p.y)+offset.y}); };
-    if(std::holds_alternative<RegionFill>(geometry)) {
-        auto result=rasterize(geometry); // Validate original spans before shifting.
-        for(auto& layer:result.layers) for(auto& span:layer.spans) {
-            const auto a=shifted({span.xBegin,span.y}),b=shifted({span.xEnd,span.y});
-            span={a.y,a.x,b.x};
+    if(transform.isTranslation()) {
+        // Pixel offset is derived afresh from the accumulated floating transform.
+        const auto offset=pixel({transform.tx,transform.ty});
+        const auto shifted=[&](Point p) { return pixel({double(p.x)+offset.x,double(p.y)+offset.y}); };
+        if(std::holds_alternative<RegionFill>(geometry)) {
+            auto result=rasterize(geometry); // Validate original spans before shifting.
+            for(auto& layer:result.layers) for(auto& span:layer.spans) {
+                const auto a=shifted({span.xBegin,span.y}),b=shifted({span.xEnd,span.y});
+                span={a.y,a.x,b.x};
+            }
+            return result; // Canvas clips display only; source coverage is retained.
         }
-        return result; // Canvas clips display only; source coverage is retained.
+        auto displayed=geometry;
+        std::visit([&](auto& g) {
+            using T=std::decay_t<decltype(g)>;
+            if constexpr (std::is_same_v<T,LineSegment> || std::is_same_v<T,ArcByEndpoints>) {
+                g.start=shifted(g.start); g.end=shifted(g.end);
+            } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
+                g.start=shifted(g.start); g.end=shifted(g.end); g.through=shifted(g.through);
+            } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
+            else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
+                for(auto& p:g.vertices) p=shifted(p);
+            else if constexpr (std::is_same_v<T,BezierCurve> || std::is_same_v<T,BSplineCurve>)
+                for(auto& p:g.controlPoints) p=transform.apply(p);
+        },displayed);
+        return rasterize(displayed);
     }
+    // Rebuild every non-translation from source geometry. Destination-driven
+    // nearest-neighbour sampling avoids holes in rotated/scaled region fills.
+    if(!transform.invertible()) throw std::invalid_argument("变换矩阵必须为有限且可逆的矩阵");
+    if(const auto* source=std::get_if<RegionFill>(&geometry)) {
+        (void)rasterize(geometry); // Validate source spans before indexing.
+        std::vector<bool> covered(std::size_t(width_)*height_,false);
+        for(const auto& span:source->spans)
+            for(int x=span.xBegin;x<span.xEnd;++x) covered[std::size_t(span.y)*width_+x]=true;
+        const long double determinant=static_cast<long double>(transform.a)*transform.d
+                                     -static_cast<long double>(transform.b)*transform.c;
+        Raster result;Layer fill;fill.color=source->color;
+        for(int y=0;y<height_;++y) {
+            int begin=-1;
+            for(int x=0;x<=width_;++x) {
+                bool inside=false;
+                if(x<width_) {
+                    const long double px=static_cast<long double>(x)-transform.tx;
+                    const long double py=static_cast<long double>(y)-transform.ty;
+                    const auto sx=std::round((transform.d*px-transform.c*py)/determinant);
+                    const auto sy=std::round((-transform.b*px+transform.a*py)/determinant);
+                    if(sx>=0&&sx<width_&&sy>=0&&sy<height_)
+                        inside=covered[std::size_t(sy)*width_+std::size_t(sx)];
+                }
+                if(inside && begin<0) begin=x;
+                if(!inside && begin>=0) {fill.spans.push_back({y,begin,x});result.stats.filled+=x-begin;begin=-1;}
+            }
+        }
+        result.stats.spans=fill.spans.size();result.layers.push_back(std::move(fill));
+        return result; // Source spans remain complete, even when display is off canvas.
+    }
+    const auto placed=[&](Point p){ return pixel(transform.apply({double(p.x),double(p.y)})); };
     auto displayed=geometry;
     std::visit([&](auto& g) {
         using T=std::decay_t<decltype(g)>;
-        if constexpr (std::is_same_v<T,LineSegment> || std::is_same_v<T,ArcByEndpoints>) {
-            g.start=shifted(g.start); g.end=shifted(g.end);
-        } else if constexpr (std::is_same_v<T,ArcThroughThreePoints>) {
-            g.start=shifted(g.start); g.end=shifted(g.end); g.through=shifted(g.through);
-        } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
-        else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
-            for(auto& p:g.vertices) p=shifted(p);
-        else if constexpr (std::is_same_v<T,BezierCurve> || std::is_same_v<T,BSplineCurve>)
+        if constexpr (std::is_same_v<T,ArcSegment> || std::is_same_v<T,ArcByEndpoints>
+                     || std::is_same_v<T,ArcThroughThreePoints>) {
+            // Non-uniform scaling or shear turns a circular arc into an
+            // ellipse; rotation and uniform scaling keep it a circle.
+            if(!transform.isSimilarity())
+                throw std::invalid_argument("圆弧暂只支持平移、等比放缩与旋转的组合");
+            if constexpr (std::is_same_v<T,ArcSegment>) {
+                const double radius=g.radius*transform.uniformScale();
+                if(!std::isfinite(radius) || radius>std::numeric_limits<int>::max())
+                    throw std::invalid_argument("变换后的圆弧半径超出范围");
+                const double angle=transform.rotationAngle();
+                g.center=placed(g.center);
+                g.radius=static_cast<int>(std::lround(radius));
+                g.startAngleRad+=angle; g.endAngleRad+=angle;
+            } else if constexpr (std::is_same_v<T,ArcByEndpoints>) {
+                g.start=placed(g.start); g.end=placed(g.end);
+                g.radius*=transform.uniformScale();
+            } else {
+                g.start=placed(g.start); g.end=placed(g.end); g.through=placed(g.through);
+            }
+        } else if constexpr (std::is_same_v<T,LineSegment>) {
+            g.start=placed(g.start); g.end=placed(g.end);
+        } else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>) {
+            for(auto& p:g.vertices) p=placed(p);
+        } else if constexpr (std::is_same_v<T,BezierCurve> || std::is_same_v<T,BSplineCurve>) {
             for(auto& p:g.controlPoints) p=transform.apply(p);
+        }
     },displayed);
     return rasterize(displayed);
 }
+
 PointD Scene::centroid(ObjectId id) const {
     const auto* object=find(id);
     if(!object) throw std::invalid_argument("图形不存在");
+    if(std::holds_alternative<BezierCurve>(object->geometry)||std::holds_alternative<BSplineCurve>(object->geometry)) {
+        auto world=object->geometry;
+        std::visit([&](auto& g) {
+            using T=std::decay_t<decltype(g)>;
+            if constexpr(std::is_same_v<T,BezierCurve>||std::is_same_v<T,BSplineCurve>)
+                for(auto& p:g.controlPoints) p=object->transform.apply(p);
+        },world);
+        return localCentroid(world); // Non-uniform scaling changes arc-length weights.
+    }
     return object->transform.apply(localCentroid(object->geometry));
 }
 PointD Scene::selectionCentroid() const {
@@ -225,7 +300,8 @@ PointD Scene::selectionCentroid() const {
 }
 void Scene::transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation) {
     if(ids.empty()) throw std::invalid_argument("请先选择一个或多个图形");
-    if(!operation.isTranslation()) throw std::invalid_argument("当前版本仅支持有限数值的平移");
+    if(!operation.invertible())
+        throw std::invalid_argument("当前版本仅支持有限数值的可逆变换：平移、放缩或旋转");
     auto state=snapshot();
     std::unordered_set<ObjectId> unique;
     for(auto id:ids) {
@@ -353,6 +429,28 @@ std::optional<ObjectId> Scene::hitTest(Point point, int tolerance) const {
         }
     }
     return std::nullopt;
+}
+std::optional<ContourPoint> Scene::nearestContour(PointD point, double tolerance,
+                                                 ObjectId only, ObjectId exclude) const {
+    if(!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(tolerance)||tolerance<0)
+        throw std::invalid_argument("轮廓坐标和吸附距离必须为有限数值");
+    std::optional<ContourPoint> result;
+    double best=tolerance;
+    // Prefer the topmost object when equally close. Filled interiors and
+    // control polygons are deliberately absent from this stroke-only query.
+    for(std::size_t i=objects_.size();i-- > 0;) {
+        const auto& object=objects_[i];
+        if(object.id==exclude || (only && object.id!=only)
+            || std::holds_alternative<ClipWindow>(object.geometry)) continue;
+        for(const auto& layer:visibleRaster(i).layers) for(auto p:layer.boundary) {
+            if(p.x<0||p.y<0||p.x>=width_||p.y>=height_) continue;
+            const double distance=std::hypot(p.x-point.x,p.y-point.y);
+            if(distance<=best && (!result || distance<best)) {
+                best=distance; result=ContourPoint{object.id,{double(p.x),double(p.y)}};
+            }
+        }
+    }
+    return result;
 }
 void Scene::select(const std::vector<ObjectId>& ids) {
     std::vector<ObjectId> prepared;

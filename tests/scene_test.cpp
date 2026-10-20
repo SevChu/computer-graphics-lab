@@ -113,14 +113,32 @@ int main() {
         moving.transformBatch(group,translationTo(moving.selectionCentroid(),{200.25,180.75}));
         expect(near(moving.selectionCentroid().x,200.25)&&near(moving.selectionCentroid().y,180.75),"reference maps to exact floating target");
         expect(std::get<LineSegment>(moving.find(segment)->geometry).start.x==100,"transform never overwrites source geometry");
+        moving.transformBatch(group,Affine2D::scaling(2,2));
+        expect(near(moving.find(segment)->transform.a,2)&&near(moving.find(segment)->transform.d,2)
+            &&std::get<LineSegment>(moving.find(segment)->geometry).start.x==100
+            &&std::get<LineSegment>(moving.find(segment)->geometry).end.x==200,
+            "axis-aligned scaling composes into the transform while source geometry stays intact");
+        moving.transformBatch(group,Affine2D::scaling(0.5,0.5));
         const auto prior=moving.find(segment)->transform;
         rejects([&]{moving.transformBatch({segment,99999},Affine2D::translation(10,20));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(1e100,0));});
         rejects([&]{moving.transformBatch(group,Affine2D::translation(std::numeric_limits<double>::infinity(),0));});
-        rejects([&]{moving.transformBatch(group,Affine2D::scaling(2,2));});
+        rejects([&]{moving.transformBatch(group,Affine2D::scaling(0,2));});
+        rejects([&]{moving.transformBatch(group,Affine2D{std::numeric_limits<double>::quiet_NaN(),0,0,1,0,0});});
         expect(moving.find(segment)->transform.tx==prior.tx,"invalid batch leaves all transforms unchanged");
+        moving.transformBatch(group,Affine2D::rotation(pi/2));
+        expect(near(moving.centroid(segment).x,220.75)&&near(moving.centroid(segment).y,-255.25),
+            "rotation composes into the transform and moves the centroid exactly");
+        moving.transformBatch(group,Affine2D{1,0.5,0.5,1,0,0});
+        expect(near(moving.centroid(segment).x,93.125)&&near(moving.centroid(segment).y,-144.875),
+            "shear is accepted for lines and polygons by moving their control points");
+        const auto arcPrior=moving.find(semicircle)->transform;
+        rejects([&]{moving.transformBatch({semicircle},Affine2D{1,0.5,0.5,1,0,0});});
+        expect(moving.find(semicircle)->transform.a==arcPrior.a
+            &&moving.find(semicircle)->transform.tx==arcPrior.tx,"shear of arcs is rejected atomically");
+        const auto sheared=moving.find(segment)->transform;
         for(int i=0;i<10;++i) moving.transformBatch(group,Affine2D::translation(0.1,0));
-        expect(near(moving.find(segment)->transform.tx,prior.tx+1),"subpixel translations accumulate without per-edit rounding");
+        expect(near(moving.find(segment)->transform.tx,sheared.tx+1),"subpixel translations accumulate without per-edit rounding");
         moving.render(view,mask); const auto movedPixels=view.pixels(); moving.rebuild(); moving.render(view,mask);
         expect(view.pixels()==movedPixels,"rebuild preserves transformation");
 
@@ -149,9 +167,50 @@ int main() {
         const auto partial=fills.add(Polygon{{{-30,200},{30,200},{30,250},{-30,250}},{},{true,{10,30,50}}});
         fills.transformBatch({partial},Affine2D::translation(100,0));fills.render(view,mask);
         expect(view.getPixel({80,220}).red==10,"translation rerasterizes full polygon rather than shifting viewport-clipped fill");
+        Scene spinning(800,600);
+        const auto block=spinning.add(Polygon{{{100,100},{140,100},{140,120},{100,120}},{},{true,{10,20,30}}});
+        spinning.render(view,mask);
+        expect(view.getPixel({105,115}).red==10 && view.getPixel({120,95}).red!=10,"rotation fixture starts unrotated");
+        spinning.transformBatch({block},around({120,110},Affine2D::rotation(pi/2)));
+        spinning.render(view,mask);
+        expect(view.getPixel({120,95}).red==10 && view.getPixel({105,115}).red!=10,
+            "polygon fill rotates 90 degrees counterclockwise about the pivot");
+        const auto blob=spinning.add(RegionFill{{115,105},{40,50,60},{{105,210,221},{106,210,221}}});
+        spinning.transformBatch({blob},around({210,105},Affine2D::rotation(pi/2)));
+        spinning.render(view,mask);
+        expect(view.getPixel({210,100}).red==40 && view.getPixel({220,105}).red!=40,
+            "region fill rotates by resampling its pixel coverage");
+        const auto wheel=spinning.add(ArcSegment{{400,300},50,0,pi,{}});
+        spinning.transformBatch({wheel},around({400,300},Affine2D::rotation(pi/2)));
+        expect(near(spinning.centroid(wheel).x,400-100/pi)&&near(spinning.centroid(wheel).y,300),
+            "semicircle centroid rotates with the arc");
+        const auto ring=spinning.add(ArcSegment{{400,300},50,0,2*pi,{}});
+        spinning.transformBatch({ring},around({400,300},Affine2D::rotation(pi/3)));
+        expect(near(spinning.centroid(ring).x,400)&&near(spinning.centroid(ring).y,300),
+            "full circle is invariant under rotation about its center");
+        rejects([&]{spinning.transformBatch({wheel},Affine2D::scaling(2,3));});
+        expect(near(spinning.centroid(wheel).x,400-100/pi),"non-uniform scaling of a rotated arc is rejected atomically");
         const auto rotated=around({10,10},Affine2D::rotation(pi/2)).apply({20,10});
         const auto scaled=around({10,10},Affine2D::scaling(2,3)).apply({20,20});
         expect(near(rotated.x,10)&&near(rotated.y,0)&&near(scaled.x,30)&&near(scaled.y,40),"future transforms share composition and arbitrary pivot conventions");
+        Scene coverage(800,600);
+        const auto area=coverage.add(RegionFill{{20,20},{40,50,60},{{20,20,40},{21,20,40}}});
+        coverage.transformBatch({area},Affine2D::scaling(2,3));coverage.render(view,mask);
+        for(int y=59;y<=64;++y) for(int x=39;x<=78;++x)
+            expect(view.getPixel({x,y}).red==40,"inverse sampling fills scaled coverage without holes");
+        coverage.transformBatch({area},Affine2D::translation(1000,0));
+        coverage.transformBatch({area},Affine2D::translation(-1000,0));coverage.render(view,mask);
+        expect(view.getPixel({50,60}).red==40,"offscreen fill retains source coverage");
+        Scene contours(800,600);
+        auto outlineId=contours.add(Polygon{{{50,50},{150,50},{150,150},{50,150}},{},{true,{80,90,100}}});
+        expect(!contours.nearestContour({100,100}),"filled interiors cannot be joining points");
+        auto contact=contours.nearestContour({54,100});
+        expect(contact&&contact->id==outlineId&&contact->point.x==50,"contour snap uses displayed border");
+        auto clippedLine=contours.add(LineSegment{{200,200},{400,200},{}});
+        contours.clipLines(RectD{250,150,350,250});
+        expect(!contours.nearestContour({200,200},8,clippedLine)
+            &&contours.nearestContour({250,200},8,clippedLine),"joining respects clipped visible contour");
+        rejects([&]{coverage.transformBatch({area},Affine2D::scaling(1e200,1e200));});
         std::cout<<"Scene tests passed, including translation, centroids, clipping, fill isolation and affine composition.\n";
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

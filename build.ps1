@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $taskBuildDir | Out-Null
 
 $taskCommonFlags = @('-std=c++17', '-Wall', '-Wextra', '-Wpedantic', '-g',
     '-finput-charset=UTF-8', '-fexec-charset=UTF-8',
-    '-I', (Join-Path $PSScriptRoot 'include'))
+    '-I', (Join-Path $PSScriptRoot 'include'),'-lstdc++fs')
 
 $taskAppSources = @(
     'src\main.cpp',

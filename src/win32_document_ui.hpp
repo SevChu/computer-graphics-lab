@@ -32,6 +32,8 @@ private:
     void chooseColor(bool fill);
     void chooseWidth();
     void chooseTranslation(bool reference);
+    void chooseScale(bool custom);
+    void chooseRotation(bool custom);
     void showError(const std::exception& error) const;
 
     HWND owner_;
@@ -41,7 +43,7 @@ private:
     HMENU file_ = nullptr, edit_ = nullptr;
     HMENU strokeColors_ = nullptr, fillColors_ = nullptr;
     HMENU widths_ = nullptr, lines_ = nullptr;
-    HMENU transforms_ = nullptr, translation_ = nullptr;
+    HMENU transforms_ = nullptr, translation_ = nullptr, scale_ = nullptr, rotation_ = nullptr;
     HACCEL accelerators_ = nullptr;
     COLORREF customColors_[16]{};
 };

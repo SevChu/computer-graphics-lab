@@ -52,6 +52,10 @@ struct RenderStats {
     std::size_t filled = 0;
     std::size_t spans = 0;
 };
+struct ContourPoint {
+    ObjectId id;
+    PointD point; // World-space pixel on the displayed stroke, including clipping.
+};
 
 // Owns source geometry, drawing order, selection, and disposable render caches.
 // No platform/window dependencies. Mutations validate before committing.
@@ -67,8 +71,11 @@ public:
     std::vector<ObjectId> addBatch(std::vector<Geometry> geometry);
     void replace(ObjectId id, Geometry geometry); // Same ID/order; restores source view.
     void replaceBatch(std::vector<std::pair<ObjectId, Geometry>> replacements);
-    // Atomic world-space operation, preserving IDs/styles/clipping. Lab 3.1
-    // accepts translations; affine math is shared with future scale/rotation.
+    // Atomic world-space operation, preserving IDs/styles/clipping. Lab 3.1/3.2/3.3
+    // accepts translations, axis-aligned scaling and rotations. Unsupported
+    // combinations (e.g. non-uniform scaling or shear of circular arcs)
+    // are rejected as a whole without touching
+    // the scene.
     void transformBatch(const std::vector<ObjectId>& ids, const Affine2D& operation);
     PointD centroid(ObjectId id) const;
     PointD selectionCentroid() const; // Equal weight for each selected object.
@@ -90,6 +97,8 @@ public:
     bool hasClipping() const { return !clipped_.empty(); }
 
     std::optional<ObjectId> hitTest(Point point, int tolerance = 4) const;
+    std::optional<ContourPoint> nearestContour(PointD point, double tolerance = 8,
+                                              ObjectId only = 0, ObjectId exclude = 0) const;
     void select(const std::vector<ObjectId>& ids); // All-or-nothing validation.
     void selectAt(Point point, bool toggle = false);
     void clearSelection() { selected_.clear(); }

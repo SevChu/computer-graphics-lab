@@ -49,7 +49,7 @@ struct WindowState {
 - (void)curveAction:(id)sender;
 @property(nonatomic, strong) NSAlert* styleAlert;
 @property(nonatomic, strong) NSArray<NSTextField*>* styleFields;
-@property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width, 3: translation
+@property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width, 3: translation, 4: scale, 5: scale about pivot
 - (void)refresh;
 - (void)installMenus;
 - (void)presentStyleAlert:(NSAlert*)alert fields:(NSArray<NSTextField*>*)fields kind:(NSInteger)kind;
@@ -344,16 +344,36 @@ struct WindowState {
 - (void)applyStyleInput:(id)sender {
     (void)sender;
     NSAlert* alert=self.styleAlert; if(!alert) return;
-    if(self.styleInputKind==3) {
+    if(self.styleInputKind==3 || self.styleInputKind==4 || self.styleInputKind==5) {
+        const BOOL scale=self.styleInputKind>=4;
         try {
             double values[2]{};
             for(NSUInteger i=0;i<2;++i) {
                 NSScanner* scanner=[NSScanner scannerWithString:self.styleFields[i].stringValue];
                 scanner.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
                 if(![scanner scanDouble:&values[i]] || !scanner.isAtEnd || !std::isfinite(values[i]))
-                    throw std::invalid_argument("请输入有效的位移数值，可使用负数和小数。");
+                    throw std::invalid_argument(scale ? "请输入有效的比例数值，可使用负数和小数。"
+                                                      : "请输入有效的位移数值，可使用负数和小数。");
+                if(scale && values[i]==0) throw std::invalid_argument("比例不能为 0。");
             }
-            self.state->callbacks.onTranslate(values[0],values[1]);
+            if(scale) self.state->callbacks.onScale(values[0],values[1],self.styleInputKind==5
+                ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
+            else self.state->callbacks.onTranslate(values[0],values[1]);
+            [self refresh]; [self.window endSheet:alert.window returnCode:NSAlertFirstButtonReturn];
+        } catch(const std::exception& error) {
+            alert.informativeText=[NSString stringWithUTF8String:error.what()]; [alert layout];
+        }
+        return;
+    }
+    if(self.styleInputKind==6 || self.styleInputKind==7) {
+        try {
+            double degrees=0;
+            NSScanner* scanner=[NSScanner scannerWithString:self.styleFields[0].stringValue];
+            scanner.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            if(![scanner scanDouble:&degrees] || !scanner.isAtEnd || !std::isfinite(degrees))
+                throw std::invalid_argument("请输入有效的角度数值，可使用负数和小数。");
+            self.state->callbacks.onRotate(degrees,self.styleInputKind==7
+                ? graphics::ReferencePointMode::Custom : graphics::ReferencePointMode::Centroid);
             [self refresh]; [self.window endSheet:alert.window returnCode:NSAlertFirstButtonReturn];
         } catch(const std::exception& error) {
             alert.informativeText=[NSString stringWithUTF8String:error.what()]; [alert layout];
@@ -447,6 +467,75 @@ struct WindowState {
     if(self.state && self.state->callbacks.onPointerCancel) self.state->callbacks.onPointerCancel();
     [self refresh];
 }
+- (void)joinContours:(id)sender {
+    (void)sender;
+    try {self.state->callbacks.onJoin();[self.window makeFirstResponder:self.canvasView];[self refresh];}
+    catch(const std::exception& e) {[self showError:e];}
+}
+- (void)scaleInput:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"输入比例";
+    alert.informativeText=@"倍数：1 保持不变，大于 1 放大，小于 1 缩小；可输入正数或负数，支持小数。\n默认参考点为图形重心。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,64)];
+    NSMutableArray<NSTextField*>* fields=[NSMutableArray new];
+    for(int i=0;i<2;++i) {
+        NSTextField* label=[NSTextField labelWithString:i==0?@"水平比例 sx":@"垂直比例 sy"];
+        label.frame=NSMakeRect(0,34-i*32,100,24); [form addSubview:label];
+        NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,32-i*32,175,26)];
+        field.stringValue=@"1"; field.accessibilityLabel=label.stringValue;
+        [form addSubview:field]; [fields addObject:field];
+    }
+    fields[0].nextKeyView=fields[1];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:fields[0]];
+    [self presentStyleAlert:alert fields:fields kind:4];
+}
+- (void)scalePivot:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"参考点放缩";
+    alert.informativeText=@"输入比例后确定，再到画布单击参考点。\n移动鼠标可预览；Esc 或右键取消。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,64)];
+    NSMutableArray<NSTextField*>* fields=[NSMutableArray new];
+    for(int i=0;i<2;++i) {
+        NSTextField* label=[NSTextField labelWithString:i==0?@"水平比例 sx":@"垂直比例 sy"];
+        label.frame=NSMakeRect(0,34-i*32,100,24); [form addSubview:label];
+        NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,32-i*32,175,26)];
+        field.stringValue=@"1"; field.accessibilityLabel=label.stringValue;
+        [form addSubview:field]; [fields addObject:field];
+    }
+    fields[0].nextKeyView=fields[1];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:fields[0]];
+    [self presentStyleAlert:alert fields:fields kind:5];
+}
+- (void)rotateInput:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"输入角度";
+    alert.informativeText=@"单位：度，逆时针为正；可输入负数和小数。\n默认参考点为图形重心。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,32)];
+    NSTextField* label=[NSTextField labelWithString:@"旋转角度（度）"];
+    label.frame=NSMakeRect(0,4,100,24); [form addSubview:label];
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,2,175,26)];
+    field.stringValue=@"90"; field.accessibilityLabel=label.stringValue;
+    [form addSubview:field];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:field];
+    [self presentStyleAlert:alert fields:@[field] kind:6];
+}
+- (void)rotatePivot:(id)sender {
+    (void)sender;
+    NSAlert* alert=[NSAlert new]; alert.messageText=@"参考点旋转";
+    alert.informativeText=@"单位：度，逆时针为正；可输入负数和小数。\n确定后在画布单击参考点，移动鼠标预览，Esc 或右键取消。";
+    NSView* form=[[NSView alloc] initWithFrame:NSMakeRect(0,0,280,32)];
+    NSTextField* label=[NSTextField labelWithString:@"旋转角度（度）"];
+    label.frame=NSMakeRect(0,4,100,24); [form addSubview:label];
+    NSTextField* field=[[NSTextField alloc] initWithFrame:NSMakeRect(105,2,175,26)];
+    field.stringValue=@"90"; field.accessibilityLabel=label.stringValue;
+    [form addSubview:field];
+    alert.accessoryView=form; [alert addButtonWithTitle:@"确定"]; [alert addButtonWithTitle:@"取消"];
+    [alert.window makeFirstResponder:field];
+    [self presentStyleAlert:alert fields:@[field] kind:7];
+}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
     if(self.window.attachedSheet) return NO;
@@ -463,8 +552,13 @@ struct WindowState {
         if(item.tag==6) item.state=c.showControls?NSControlStateValueOn:NSControlStateValueOff;
         return YES;
     }
+    if(item.action==@selector(joinContours:)) return state.canJoin && bool(self.state->callbacks.onJoin);
     if(item.action==@selector(translateInput:)) return state.canTransform && bool(self.state->callbacks.onTranslate);
     if(item.action==@selector(translateTo:)) return state.canTransform && bool(self.state->callbacks.onTranslateTo);
+    if(item.action==@selector(scaleInput:) || item.action==@selector(scalePivot:))
+        return state.canTransform && bool(self.state->callbacks.onScale);
+    if(item.action==@selector(rotateInput:) || item.action==@selector(rotatePivot:))
+        return state.canTransform && bool(self.state->callbacks.onRotate);
     if(state.transformActive && (item.action==@selector(widthPreset:) || item.action==@selector(customWidth:)
         || item.action==@selector(strokePreset:) || item.action==@selector(fillPreset:)
         || item.action==@selector(customColor:) || item.action==@selector(lineStyle:))) return NO;
@@ -531,8 +625,14 @@ struct WindowState {
     NSMenu* translation=submenu(transforms,@"平移");
     add(translation,@"输入位移…",@selector(translateInput:),@"");
     add(translation,@"参考点移至…",@selector(translateTo:),@"");
-    add(transforms,@"放缩",nil,@"").enabled=NO;
-    add(transforms,@"旋转",nil,@"").enabled=NO;
+    NSMenu* scale=submenu(transforms,@"放缩");
+    add(scale,@"输入比例…",@selector(scaleInput:),@"");
+    add(scale,@"参考点放缩…",@selector(scalePivot:),@"");
+    NSMenu* rotation=submenu(transforms,@"旋转");
+    add(rotation,@"输入角度…",@selector(rotateInput:),@"");
+    add(rotation,@"参考点旋转…",@selector(rotatePivot:),@"");
+    [transforms addItem:NSMenuItem.separatorItem];
+    add(transforms,@"轮廓点拼接…",@selector(joinContours:),@"");
     NSMenu* curves=submenu(bar,@"曲线");
     add(curves,@"新建 Bézier 曲线",@selector(curveAction:),@"").tag=1;
     add(curves,@"新建 B 样条曲线",@selector(curveAction:),@"").tag=2;

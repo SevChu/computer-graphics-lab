@@ -1947,6 +1947,7 @@
 			"name" = "include";
 			"children" = (
 				"A54BF6EDFDB615C39B389059",
+				"AB6F1395D02B45B48C27E103",
 				"44F1D61F5A21EDC87BD83DFB",
 				"25150BA5147B81E4BF6F2685",
 				"B7C21ABAFC72624CBD414483",
@@ -2505,6 +2506,12 @@
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.cpp.h";
 			"path" = "include/interaction/curve_editor.hpp";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"AB6F1395D02B45B48C27E103" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.cpp.h";
+			"path" = "include/interaction/join_tool.hpp";
 			"sourceTree" = "SOURCE_ROOT";
 		};
 	};

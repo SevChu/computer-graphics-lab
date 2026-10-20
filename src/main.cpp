@@ -15,6 +15,7 @@
 #include "interaction/arc3_tool.hpp"
 #include "interaction/polygon_tool.hpp"
 #include "interaction/curve_editor.hpp"
+#include "interaction/join_tool.hpp"
 #include "console_encoding.hpp"
 #include "canvas_window.hpp"
 #include "graphics/scanline_fill.hpp"
@@ -182,6 +183,7 @@ int main() {
     graphics::Document document(800, 600);
     auto& scene = document.scene();
     interaction::CurveEditor curves(document);
+    interaction::JoinTool joining(document);
     const auto polygonCount = [&] {
         auto count = scene.count<graphics::Polygon>();
         for (const auto& object : scene.objects())
@@ -211,6 +213,16 @@ int main() {
     std::optional<graphics::PointD> translationReference;
     std::vector<graphics::ObjectId> translationIds;
     std::wstring translationError;
+    bool scaleActive = false;
+    double scaleFactorX = 1, scaleFactorY = 1;
+    std::vector<graphics::ObjectId> scaleIds;
+    std::wstring scaleError;
+    bool rotateActive = false;
+    double rotateDegrees = 0;
+    std::vector<graphics::ObjectId> rotateIds;
+    std::wstring rotateError;
+
+    const auto transforming = [&] {return translationActive||scaleActive||rotateActive||joining.active;};
 
     auto& currentStyle = document.stroke();
     auto& currentFill = document.fill();
@@ -219,6 +231,9 @@ int main() {
     std::cout << "曲线：bezier / bspline；point x y，degree n，done / undo / cancel；直接创建 bezier 坐标对... / bspline 次数 坐标对...；curveinfo ID，setcp ID 编号 x y，delcp ID 编号，setdegree ID 次数，controls on|off。\n";
     std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
     std::cout << "平移：顶部 变换 → 平移；translate dx dy 输入位移，translate-to 使用重心，translate-to custom 自定义参考点。\n";
+    std::cout << "放缩：顶部 变换 → 放缩；scale sx sy 以重心放缩，scale sx sy x y 以任意参考点放缩。\n";
+    std::cout << "拼接：顶部 变换 → 轮廓点拼接；join 启动鼠标流程，join 源ID x y 目标ID x y 精确指定。\n";
+    std::cout << "旋转：顶部 变换 → 旋转；rotate angle 绕重心旋转，rotate angle x y 绕任意参考点旋转，单位为度，逆时针为正。\n";
     std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
               << "直线模式键盘输入：起点 x、起点 y、终点 x、终点 y。\n"
               << "圆弧模式键盘输入：圆心 x、圆心 y、半径、起始角(度)、终止角(度)。\n"
@@ -248,7 +263,10 @@ int main() {
 
     const auto cancelTools = [&] {
         curves.cancel();
+        joining.cancel();
         translationActive=false; translationReference.reset(); translationIds.clear(); translationError.clear();
+        scaleActive=false; scaleIds.clear(); scaleError.clear();
+        rotateActive=false; rotateIds.clear(); rotateError.clear();
         lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
         clipPoints.clear();
         clipGuide.clear();
@@ -264,6 +282,11 @@ int main() {
         return mode == DrawMode::ClipRect || mode == DrawMode::ClipConvex;
     };
     const auto refreshPreview = [&] {
+        if(joining.active) {
+            auto preview=canvas;
+            try {joining.overlay(preview);} catch(const std::exception& e) {joining.message=e.what();}
+            draftPreview=std::move(preview);return;
+        }
         if(translationActive) {
             auto preview=canvas;
             translationError.clear();
@@ -283,6 +306,44 @@ int main() {
             };
             if(translationReference) marker(*translationReference,{230,130,30});
             if(hoverPoint) marker({double(hoverPoint->x),double(hoverPoint->y)},{50,110,220});
+            draftPreview=std::move(preview); return;
+        }
+        if(scaleActive) {
+            auto preview=canvas;
+            scaleError.clear();
+            try {
+                if(hoverPoint) {
+                    auto candidate=scene;
+                    candidate.transformBatch(scaleIds,graphics::around({double(hoverPoint->x),double(hoverPoint->y)},
+                        graphics::Affine2D::scaling(scaleFactorX,scaleFactorY)));
+                    graphics::Canvas boundary(canvas.width(),canvas.height());
+                    candidate.render(preview,boundary); candidate.drawSelection(preview);
+                } else scene.drawSelection(preview);
+            } catch(const std::exception&) { scaleError=L"该参考点无法放缩，请重新选点"; }
+            if(hoverPoint && hoverPoint->x>=0 && hoverPoint->y>=0
+                && hoverPoint->x<canvas.width() && hoverPoint->y<canvas.height()) {
+                const int x=hoverPoint->x,y=hoverPoint->y;
+                for(int d=-5;d<=5;++d) { preview.setPixel({x+d,y},{50,110,220}); preview.setPixel({x,y+d},{50,110,220}); }
+            }
+            draftPreview=std::move(preview); return;
+        }
+        if(rotateActive) {
+            auto preview=canvas;
+            rotateError.clear();
+            try {
+                if(hoverPoint) {
+                    auto candidate=scene;
+                    candidate.transformBatch(rotateIds,graphics::around({double(hoverPoint->x),double(hoverPoint->y)},
+                        graphics::Affine2D::rotation(rotateDegrees*kPi/180)));
+                    graphics::Canvas boundary(canvas.width(),canvas.height());
+                    candidate.render(preview,boundary); candidate.drawSelection(preview);
+                } else scene.drawSelection(preview);
+            } catch(const std::exception&) { rotateError=L"该参考点无法旋转，请重新选点"; }
+            if(hoverPoint && hoverPoint->x>=0 && hoverPoint->y>=0
+                && hoverPoint->x<canvas.width() && hoverPoint->y<canvas.height()) {
+                const int x=hoverPoint->x,y=hoverPoint->y;
+                for(int d=-5;d<=5;++d) { preview.setPixel({x+d,y},{50,110,220}); preview.setPixel({x,y+d},{50,110,220}); }
+            }
             draftPreview=std::move(preview); return;
         }
         if(curves.creating || (mode==DrawMode::Select && curves.state().visible)) {
@@ -555,8 +616,8 @@ int main() {
         else finishPolygon();
     };
     const auto undoDraftPoint = [&] {
+        if(transforming()) return;
         if(curves.creating) {curves.undoPoint();refreshPreview();return;}
-        if(translationActive) return;
         if (mode == DrawMode::Arc) {
             arcTool.undo(); hoverPoint.reset(); arcMessage.clear(); refreshPreview(); return;
         }
@@ -571,7 +632,7 @@ int main() {
     };
 
     const auto selectMode = [&](DrawMode selected) {
-        if (selected == mode && !translationActive) return; // 重选当前工具不丢失已选起点。
+        if (selected == mode && !transforming()) return; // 重选当前工具不丢失已选起点。
         mode = selected;
         cancelTools();
         if(mode==DrawMode::Bezier || mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);
@@ -682,7 +743,75 @@ int main() {
         } catch(const std::exception& e) {curves.message=e.what();std::cout<<"曲线操作失败："<<e.what()<<'\n';}
         return true;
     };
+    const auto applyScale = [&](const graphics::Affine2D& operation, const std::vector<graphics::ObjectId>& ids) {
+        document.transformObjects(ids,operation);
+        cancelTools(); mode=DrawMode::Select; redraw(); refreshPreview();
+    };
+    const auto scaleSelection = [&](double sx,double sy,graphics::ReferencePointMode referenceMode) {
+        if(!graphics::Affine2D::scaling(sx,sy).invertible()) throw std::invalid_argument("比例须为有限非零数值");
+        if(scene.selection().empty()) throw std::invalid_argument("请先选择一个或多个图形");
+        if(referenceMode==graphics::ReferencePointMode::Centroid) {
+            applyScale(graphics::around(scene.selectionCentroid(),graphics::Affine2D::scaling(sx,sy)),scene.selection());
+            return;
+        }
+        cancelTools(); mode=DrawMode::Select;
+        scaleIds=scene.selection(); scaleFactorX=sx; scaleFactorY=sy; scaleActive=true;
+        refreshPreview();
+    };
+    const auto scaleClick = [&](graphics::Point point) {
+        try {
+            applyScale(graphics::around({double(point.x),double(point.y)},
+                graphics::Affine2D::scaling(scaleFactorX,scaleFactorY)),scaleIds);
+        } catch(const std::exception& e) { scaleError=L"放缩失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
+    };
+    const auto applyRotation = [&](const graphics::Affine2D& operation, const std::vector<graphics::ObjectId>& ids) {
+        document.transformObjects(ids,operation);
+        cancelTools(); mode=DrawMode::Select; redraw(); refreshPreview();
+    };
+    const auto rotateSelection = [&](double degrees,graphics::ReferencePointMode referenceMode) {
+        if(!std::isfinite(degrees)) throw std::invalid_argument("旋转角度必须为有限数值");
+        degrees=std::remainder(degrees,360.0);
+        if(scene.selection().empty()) throw std::invalid_argument("请先选择一个或多个图形");
+        if(referenceMode==graphics::ReferencePointMode::Centroid) {
+            applyRotation(graphics::around(scene.selectionCentroid(),
+                graphics::Affine2D::rotation(degrees*kPi/180)),scene.selection());
+            return;
+        }
+        cancelTools(); mode=DrawMode::Select;
+        rotateIds=scene.selection(); rotateDegrees=degrees; rotateActive=true;
+        refreshPreview();
+    };
+    const auto rotateClick = [&](graphics::Point point) {
+        try {
+            applyRotation(graphics::around({double(point.x),double(point.y)},
+                graphics::Affine2D::rotation(rotateDegrees*kPi/180)),rotateIds);
+        } catch(const std::exception& e) { rotateError=L"旋转失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
+    };
+    const auto beginJoin = [&] {
+        if(!joining.available()) throw std::invalid_argument("拼接需要至少两个有轮廓的图形");
+        cancelTools();mode=DrawMode::Select;joining.begin();refreshPreview();
+    };
+    const auto joinClick = [&](graphics::Point p) {
+        try {if(joining.click(p)) redraw();}
+        catch(const std::exception& e) {joining.message=e.what();}
+        if(!joining.message.empty()) std::cout<<joining.message<<'\n';
+        refreshPreview();
+    };
     const auto handleInput = [&](const std::string& input) {
+        if(input=="join" || input.rfind("join ",0)==0) {
+            try {
+                if(input=="join") beginJoin();
+                else {
+                    std::istringstream in(input.substr(5));graphics::ObjectId a,b;graphics::PointD p,q;
+                    if(!(in>>a>>p.x>>p.y>>b>>q.x>>q.y)||!(in>>std::ws).eof())
+                        throw std::invalid_argument("join 源ID x y 目标ID x y；或 join 启动鼠标拼接");
+                    joining.byCoordinates(a,p,b,q);cancelTools();mode=DrawMode::Select;scene.select({a});
+                    redraw();refreshPreview();std::cout<<"拼接完成\n";
+                }
+            } catch(const std::exception& e) {std::cout<<"拼接失败："<<e.what()<<'\n';}
+            return true;
+        }
+        if(transforming() && input!="objects" && input!="q" && input!="Q") {cancelTools();refreshPreview();}
         if((mode==DrawMode::Bezier||mode==DrawMode::BSpline)&&!curves.creating) curves.begin(mode==DrawMode::BSpline);
         if(curveCommand(input)) return true;
         if(input.rfind("translate ",0)==0) {
@@ -698,8 +827,33 @@ int main() {
             catch(const std::exception& e) { std::cout<<"平移失败："<<e.what()<<'\n'; }
             return true;
         }
-        if(translationActive && input!="objects" && input!="q" && input!="Q") {
-            cancelTools(); refreshPreview();
+        if(input.rfind("scale ",0)==0) {
+            try {
+                std::istringstream in(input.substr(6));
+                std::vector<double> values; double value;
+                while(in>>value) values.push_back(value);
+                if(in.fail() && !in.eof()) throw std::invalid_argument("用法：scale sx sy 或 scale sx sy x y");
+                if(values.size()==2) scaleSelection(values[0],values[1],graphics::ReferencePointMode::Centroid);
+                else if(values.size()==4) applyScale(graphics::around({values[2],values[3]},
+                    graphics::Affine2D::scaling(values[0],values[1])),scene.selection());
+                else throw std::invalid_argument("用法：scale sx sy 或 scale sx sy x y");
+            } catch(const std::exception& e) { std::cout<<"放缩失败："<<e.what()<<'\n'; }
+            return true;
+        }
+        if(input.rfind("rotate ",0)==0) {
+            try {
+                std::istringstream in(input.substr(7));
+                std::vector<double> values; double value;
+                while(in>>value) values.push_back(value);
+                if(in.fail() && !in.eof()) throw std::invalid_argument("用法：rotate angle 或 rotate angle x y");
+                if(!values.empty() && std::isfinite(values[0])) {
+                    if(values.size()==1) rotateSelection(values[0],graphics::ReferencePointMode::Centroid);
+                    else if(values.size()==3) applyRotation(graphics::around({values[1],values[2]},
+                        graphics::Affine2D::rotation(std::remainder(values[0],360.0)*kPi/180)),scene.selection());
+                    else throw std::invalid_argument("用法：rotate angle 或 rotate angle x y");
+                } else throw std::invalid_argument("旋转角度必须是有限数值");
+            } catch(const std::exception& e) { std::cout<<"旋转失败："<<e.what()<<'\n'; }
+            return true;
         }
         if (input == "undoedit") { undoEdit(); return true; }
         if (input == "redo") { redoEdit(); return true; }
@@ -991,7 +1145,10 @@ int main() {
         };
 
         callbacks.onCanvasClick = [&](graphics::Point point) {
+            if(joining.active) {joinClick(point);return;}
             if(translationActive) { translationClick(point); return; }
+            if(scaleActive) { scaleClick(point); return; }
+            if(rotateActive) { rotateClick(point); return; }
             if(!curves.creating&&(mode==DrawMode::Bezier||mode==DrawMode::BSpline)) curves.begin(mode==DrawMode::BSpline);
             if(curves.creating || mode==DrawMode::Select) {
                 try {if(curves.press(point)) {refreshPreview();return;}} catch(const std::exception& e) {curves.message=e.what();return;}
@@ -1080,7 +1237,10 @@ int main() {
         };
 
         callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
+            if(joining.active) {joinClick(point);return;}
             if(translationActive) { translationClick(point); return; }
+            if(scaleActive) { scaleClick(point); return; }
+            if(rotateActive) { rotateClick(point); return; }
             if (mode == DrawMode::Select) {
                 if(!shift) {click(point);return;}
                 curves.cancelDrag();
@@ -1090,7 +1250,7 @@ int main() {
         };
         callbacks.onCanvasDoubleClick = [&](graphics::Point) {
             if(curves.creating) {curves.cancelDrag();finishDraft();return true;}
-            if(translationActive || mode==DrawMode::Select) return true;
+            if(transforming() || mode==DrawMode::Select) return true;
             if (mode == DrawMode::Arc) return true; // Ignore the second press at the same location.
             if (!isClipMode()) return false;
             // The first click already added the last vertex (or closed at the
@@ -1099,11 +1259,14 @@ int main() {
             return true;
         };
         callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
-            if(!translationActive && (curves.creating || mode==DrawMode::Select)) {
+            if(joining.active) {joining.move(point);refreshPreview();return;}
+            if(!transforming() && (curves.creating || mode==DrawMode::Select)) {
                 try {curves.move(point);} catch(const std::exception& e) {curves.message=e.what();}
                 refreshPreview();return;
             }
             if(translationActive) { hoverPoint=point; refreshPreview(); return; }
+            if(scaleActive) { hoverPoint=point; refreshPreview(); return; }
+            if(rotateActive) { hoverPoint=point; refreshPreview(); return; }
             if (mode == DrawMode::Arc) {
                 hoverPoint = point; refreshPreview(); return;
             }
@@ -1123,10 +1286,10 @@ int main() {
         };
         callbacks.onCancel = [&] {
             if(curves.dragging()) {curves.cancelDrag();refreshPreview();return;}
-            const bool wasTranslating=translationActive;
+            const bool wasTransforming=transforming();
             cancelTools();
             if(mode==DrawMode::Bezier||mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);
-            if (mode == DrawMode::Select && !wasTranslating) scene.clearSelection();
+            if (mode == DrawMode::Select && !wasTransforming) scene.clearSelection();
             refreshPreview();
             std::cout << "\n已取消当前选点。\n> " << std::flush;
         };
@@ -1138,12 +1301,25 @@ int main() {
         };
 
         callbacks.title = [&] {
+            if(joining.active) return std::wstring(L"拼接｜")+(joining.source?L"选择另一图形的目标轮廓点":L"选择要移动的图形轮廓点")+L"｜移动预览，Esc取消";
             if(curves.creating) return std::wstring(curves.spline?L"B 样条曲线":L"Bézier 曲线")+L"｜已选 "+std::to_wstring(curves.draft.size())+L" 个控制点｜单击添加，完成按钮提交";
             if(translationActive) {
                 if(!translationError.empty()) return std::wstring(L"平移｜")+translationError;
                 if(!translationReference) return std::wstring(L"平移｜请单击任意参考点｜Esc / 右键取消");
                 std::wostringstream out;
                 out<<L"平移｜参考点 ("<<translationReference->x<<L", "<<translationReference->y<<L")｜移动预览，单击目标点确认｜Esc取消";
+                return out.str();
+            }
+            if(scaleActive) {
+                if(!scaleError.empty()) return std::wstring(L"放缩｜")+scaleError;
+                std::wostringstream out;
+                out<<L"放缩｜比例 ("<<scaleFactorX<<L", "<<scaleFactorY<<L")｜移动预览，单击参考点确认｜Esc取消";
+                return out.str();
+            }
+            if(rotateActive) {
+                if(!rotateError.empty()) return std::wstring(L"旋转｜")+rotateError;
+                std::wostringstream out;
+                out<<L"旋转｜角度 "<<rotateDegrees<<L"°｜移动预览，单击参考点确认｜Esc取消";
                 return out.str();
             }
             if (mode == DrawMode::Select) {
@@ -1203,7 +1379,13 @@ int main() {
             return std::wstring(L"图形学实验一");
         };
         callbacks.instruction = [&]() -> std::wstring {
-            if(!translationActive && curves.state().visible) {
+            if(joining.active) {
+                if(!joining.message.empty()) return L"请选择有效轮廓附近的点。\n不能选择同一图形或填色内部。\n8像素内吸附，Esc取消。";
+                return joining.source?L"点击另一图形的轮廓作为目标。\n绿色十字为吸附点；单击拼接。\n目标不动，只移动第一个图形。":L"先点击要移动的图形轮廓。\n再点击另一图形的轮廓。\n8像素内吸附，Esc/右键取消。";
+            }
+            if(scaleActive) return L"放缩：指定参考点\n\n移动鼠标预览放缩，\n单击确定参考点。\nEsc / 右键取消。";
+            if(rotateActive) return L"旋转：指定参考点\n\n移动鼠标预览旋转，\n单击确定参考点。\nEsc / 右键取消。";
+            if(!transforming() && curves.state().visible) {
                 const auto state=curves.state();
                 if(state.creating) return std::wstring(L"单击添加，拖动已有点。\n完成 / Enter 提交；右键取消。\n")+(state.canFinish?L"已满足绘制条件。":L"还需 "+std::to_wstring((state.spline?state.degree+1:2)-state.count)+L" 个控制点。");
                 return L"拖动控制点调整曲线。\n侧栏输入画布坐标可精确定位。\nEsc 取消拖动；编辑菜单撤销。";
@@ -1226,11 +1408,11 @@ int main() {
             {static_cast<int>(DrawMode::ClipConvex), L"凸多边形裁剪",
              L"沿边界选至少3个点，\n回车/双击完成。每次\n独立裁剪原线段。"},
         };
-        callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择。\n顶部 变换 → 平移。\n空白处或Esc取消。"});
+        callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择。\n顶部 变换 → 平移/放缩/旋转。\n空白处或Esc取消。"});
         callbacks.tools.push_back({static_cast<int>(DrawMode::Bezier),L"Bézier 曲线",L"单击添加控制点，完成按钮提交。"});
         callbacks.tools.push_back({static_cast<int>(DrawMode::BSpline),L"B 样条曲线",L"设置次数，单击添加控制点。"});
-        callbacks.curveState = [&] {auto s=curves.state();if(translationActive) s.visible=false;return s;};
-        callbacks.onPointerCancel = [&] {curves.cancelDrag();refreshPreview();};
+        callbacks.curveState = [&] {auto s=curves.state();if(transforming()) s.visible=false;return s;};
+        callbacks.onPointerCancel = [&] {curves.cancelDrag();joining.move(std::nullopt);refreshPreview();};
         callbacks.onPointerReleaseOutside = [&] {curves.release();redraw();refreshPreview();};
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
@@ -1261,8 +1443,9 @@ int main() {
         callbacks.documentState = [&] {
             platform::DocumentMenuState state{document.dirty(), document.canUndo(), document.canRedo(),
                 document.path(), document.undoLabel(), document.redoLabel(), currentStyle, currentFill.color};
-            state.canTransform=!scene.selection().empty() && !translationActive;
-            state.transformActive=translationActive;
+            state.canTransform=!scene.selection().empty() && !transforming();
+            state.transformActive=transforming();
+            state.canJoin=joining.available()&&!transforming();
             bool haveStroke = false, haveFill = false;
             const auto sameColor = [](graphics::Color a, graphics::Color b) {
                 return a.red == b.red && a.green == b.green && a.blue == b.blue;
@@ -1293,6 +1476,9 @@ int main() {
         callbacks.onRedoEdit = redoEdit;
         callbacks.onTranslate = translateSelection;
         callbacks.onTranslateTo = beginTranslation;
+        callbacks.onScale = scaleSelection;
+        callbacks.onRotate = rotateSelection;
+        callbacks.onJoin = beginJoin;
         callbacks.onNewDocument = [&] {
             document.newDocument(); cancelTools(); mode = DrawMode::Line;
             fillMessage.clear(); redraw(); refreshPreview();

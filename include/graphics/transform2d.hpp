@@ -1,5 +1,6 @@
 #pragma once
 #include "graphics/clip_line.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -16,7 +17,31 @@ struct Affine2D {
             && std::isfinite(d) && std::isfinite(tx) && std::isfinite(ty);
     }
     bool isTranslation() const { return finite() && a==1 && b==0 && c==0 && d==1; }
+    // Pure axis-aligned scaling (plus translation): no rotation or shear.
+    // Composition of translations and scalings always stays in this family.
+    bool isScaleTranslation() const { return finite() && b==0 && c==0; }
+    bool isUniformPositiveScale() const {
+        return isScaleTranslation() && a>0 && a==d;
+    }
     bool isIdentity() const { return isTranslation() && tx==0 && ty==0; }
+    double det() const { return a*d-b*c; }
+    bool invertible() const {return finite() && std::isfinite(det()) && det()!=0;}
+    // Similarity: linear part is a uniform scale composed with a rotation
+    // (a==d && c==-b up to composition error). Circles stay circles, so arcs
+    // accept exactly this family plus plain scale/translations.
+    bool isSimilarity() const {
+        if(!finite()) return false;
+        const double scale=std::max(1.0,std::hypot(a,c));
+        return std::abs(a-d)<=1e-12*scale && std::abs(b+c)<=1e-12*scale;
+    }
+    // Signed CCW angle of the linear part: R(θ) has a=cosθ, c=sinθ.
+    double rotationAngle() const { return std::atan2(c,a); }
+    // Magnitude of the uniform scale (always non-negative).
+    double uniformScale() const { return std::hypot(a,c); }
+    // Pure rotation about the origin (similarity with unit scale).
+    bool isRotation() const {
+        return isSimilarity() && std::abs(uniformScale()-1.0)<=1e-12;
+    }
     static Affine2D translation(double dx, double dy) { return {1,0,0,1,dx,dy}; }
     static Affine2D scaling(double sx, double sy) { return {sx,0,0,sy,0,0}; }
     // Positive rotation is visually counterclockwise on the y-down canvas.

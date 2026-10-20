@@ -178,3 +178,20 @@ assert "#1 Bezier曲线" in curves and "#2 B样条曲线" in curves and "degree 
 assert "控制点 4" in curves and curves.count("曲线操作失败：") == 4, curves
 assert "#3 " not in curves, curves
 print("Lab 4 command integration passed: both curves, draft lifecycle, exact controls, degree, deletion, transformed edits, history and atomic rejection.")
+
+combined = run("\n".join([
+    "bezier 100 200 150 100 300 200", "scale 2 1 100 200",
+    "rotate 90 100 200", "setcp 1 1 120 260", "curveinfo 1",
+    "bspline 2 400 400 450 300 500 400", "scale 1 .5 400 400",
+    "rotate -90 400 400", "setcp 2 1 450 450", "curveinfo 2",
+    "join 1 100 200 2 400 400", "curveinfo 1",
+    "undoedit", "curveinfo 1", "redo", "curveinfo 1",
+    "join 1 400 400 1 420 460", "join 1 799 599 2 400 400",
+    "scale 0 2", "rotate nope", "objects", "q", "",
+]))
+assert "P1 120 260" in combined and "P1 450 450" in combined, combined
+assert "P0 100 200" in combined and combined.count("P0 400 400") >= 3, combined
+assert "拼接完成" in combined and combined.count("拼接失败：") == 2, combined
+assert "放缩失败：" in combined and "旋转失败：" in combined, combined
+assert "#1 Bezier曲线" in combined and "#2 B样条曲线" in combined, combined
+print("Lab 3+4 command integration passed: affine curve edits, contour joining, one-step undo/redo and invalid inputs.")

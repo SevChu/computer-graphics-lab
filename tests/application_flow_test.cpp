@@ -490,6 +490,24 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     expect(rejected&&canvas.pixels()==customMove,"invalid displacement leaves entire edit unchanged");
     cb.onTranslateTo(graphics::ReferencePointMode::Custom);cb.onToolSelected(lineId);
     expect(!cb.documentState().transformActive&&canvas.pixels()==customMove,"tool change cancels translation draft");
+    cb.onInput("c");cb.onInput("line");
+    cb.onInput("100 100 200 100");cb.onInput("100 200 200 200");
+    cb.onInput("select");cb.onCanvasModifiedClick({150,100},false);cb.onCanvasModifiedClick({150,200},true);
+    expect(bool(cb.onScale)&&cb.documentState().canTransform,"scaling callback exists and selection enables the menu");
+    const auto preScale=canvas.pixels();
+    cb.onScale(2,2,graphics::ReferencePointMode::Centroid);
+    expect(pixel(100,50)==0&&pixel(100,250)==0&&pixel(100,100)==0xFFFFFF
+        &&cb.documentState().undoLabel=="放缩","centroid scaling moves all selected shapes in one 放缩 edit");
+    cb.onUndoEdit();
+    expect(canvas.pixels()==preScale&&cb.documentState().canRedo,"one undo restores pre-scale pixels and keeps redo");
+    cb.onScale(2,2,graphics::ReferencePointMode::Custom);
+    expect(cb.documentState().transformActive&&!cb.documentState().canTransform,"custom scaling awaits a pivot");
+    cb.onCanvasMove(graphics::Point{0,0});
+    expect(canvas.pixels()==preScale&&cb.displayCanvas().pixels()!=preScale,"scaling preview does not mutate committed pixels");
+    cb.onCancel();
+    expect(canvas.pixels()==preScale&&titleHas(L"已选 2 个"),"cancel keeps selection and prior pixels");
+    bool scaleRejected=false;try {cb.onScale(0,2,graphics::ReferencePointMode::Centroid);} catch(const std::exception&) {scaleRejected=true;}
+    expect(scaleRejected&&canvas.pixels()==preScale,"zero scale factor leaves the edit unchanged");
     expect(!cb.onInput("q"), "q must request window shutdown");
     cb.onNewDocument();cb.onInput("bezier");
     expect(cb.curveState().creating&&!cb.curveState().canFinish,"curve tool begins draft");
@@ -522,6 +540,37 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onInput("controls off");expect(!cb.curveState().showControls,"control polygon toggle");
     cb.onInput("bezier");cb.onInput("c");cb.onCanvasClick({20,20});expect(cb.curveState().count==1,"clear leaves curve tool usable");
     cb.onCancel();expect(cb.curveState().creating&&cb.curveState().count==0,"cancel ready for new curve");
+    cb.onNewDocument();cb.onInput("bspline 2 100 200 150 100 250 100 300 200");
+    const auto beforeAffine=canvas.pixels();
+    cb.onScale(1.2,.8,graphics::ReferencePointMode::Custom);
+    expect(!cb.curveState().visible,"transform hides curve panel to prevent competing edits");
+    cb.onCanvasMove(graphics::Point{200,200});
+    expect(canvas.pixels()==beforeAffine&&cb.displayCanvas().pixels()!=beforeAffine,"selected spline must not intercept scale preview");
+    cb.onCancel();expect(canvas.pixels()==beforeAffine&&cb.curveState().visible,"scale cancellation restores curve editing");
+    cb.onRotate(90,graphics::ReferencePointMode::Custom);cb.onCanvasMove(graphics::Point{200,200});
+    expect(canvas.pixels()==beforeAffine&&cb.displayCanvas().pixels()!=beforeAffine,"selected spline must not intercept rotation preview");
+    cb.onCanvasModifiedClick({200,200},true);
+    expect(pixel(200,300)==0&&cb.documentState().undoLabel=="旋转","custom rotation commits and Shift does not alter selection");
+    cb.onCanvasClick({100,250});cb.onCanvasMove(graphics::Point{120,260});cb.onCanvasRelease({120,260});
+    expect(cb.curveState().position.x==120&&cb.curveState().position.y==260,"drag works after native rotation callback");
+    cb.onUndoEdit();cb.onUndoEdit();expect(canvas.pixels()==beforeAffine,"drag then rotation undo independently");
+    cb.onNewDocument();cb.onInput("100 100 200 100");cb.onInput("300 300 400 300");
+    expect(cb.documentState().canJoin&&bool(cb.onJoin),"two outlines enable join menu");
+    const auto beforeJoin=canvas.pixels();cb.onJoin();
+    cb.onCanvasClick({200,102});cb.onCanvasMove(graphics::Point{300,301});
+    expect(canvas.pixels()==beforeJoin&&cb.displayCanvas().pixels()!=beforeJoin,"join snaps near contours and previews without committing");
+    cb.onCanvasClick({150,100});
+    expect(cb.documentState().transformActive,"same source contour is not a valid target");
+    cb.onCancel();expect(canvas.pixels()==beforeJoin&&!cb.documentState().transformActive,"cancel join preserves scene");
+    cb.onInput("join");cb.onCanvasModifiedClick({200,100},false);cb.onCanvasMove(graphics::Point{300,300});
+    cb.onCanvasModifiedClick({300,300},true);
+    expect(pixel(250,300)==0&&pixel(150,100)==0xFFFFFF&&cb.documentState().undoLabel=="拼接","mouse join moves only first shape");
+    cb.onUndoEdit();expect(canvas.pixels()==beforeJoin,"join undoes once");cb.onRedoEdit();
+    const auto afterJoin=canvas.pixels();cb.onInput("join 1 300 300 1 200 300");
+    expect(canvas.pixels()==afterJoin,"console rejects same-object join atomically");
+    cb.onUndoEdit();cb.onInput("join 1 200 100 2 300 300");
+    expect(canvas.pixels()==afterJoin,"console and mouse join produce same geometry");
+    cb.onInput("join");cb.onToolSelected(lineId);expect(!cb.documentState().transformActive,"changing tool cancels join");
     std::cout << "Application callback integration passed.\n";
 }
 } // namespace platform
