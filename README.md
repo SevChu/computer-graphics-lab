@@ -24,7 +24,7 @@
 | 实验四 | 任意次数 Bézier 曲线与鼠标控制点编辑 | de Casteljau、自适应细分、侧栏与曲线菜单 |
 | 实验四挑战任务 | 任意次数 B 样条曲线 | de Boor、均匀夹持节点、次数与控制点编辑 |
 
-`main` 为默认分支；本次实验三、四融合代码位于 `intergration/lab4`（本地验收，尚未推送），提交材料见[实验四提交说明](docs/lab4-submission.md)；`intergration/lab3` 汇总远端已有的实验三与 macOS 适配提交；`integration/lab2` 为实验二集成分支；`integration/lab1` 保留实验一的集成版本。实验三、四分支按约定使用 `intergration` 拼写。
+`main` 为默认分支；本次实验三、四融合代码位于 `intergration/lab4`（已上传 GitHub），提交材料见[实验四提交说明](docs/lab4-submission.md)；`intergration/lab3` 汇总远端已有的实验三与 macOS 适配提交；`integration/lab2` 为实验二集成分支；`integration/lab1` 保留实验一的集成版本。实验三、四分支按约定使用 `intergration` 拼写。
 
 ## 构建与运行
 
