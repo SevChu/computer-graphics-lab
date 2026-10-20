@@ -46,6 +46,7 @@ Write-Host "Built: $taskBuildDir\$OutputName"
 if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
+        'curve_test' = @('src\document.cpp', 'src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\clip_line.cpp')
         'application_flow_test' = @('src\document.cpp', 'src\scene.cpp', 'src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'scene_test' = @('src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'document_test' = @('src\document.cpp', 'src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')

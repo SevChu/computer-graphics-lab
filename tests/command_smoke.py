@@ -164,3 +164,17 @@ assert "#1 直线 [已选]" in scene and "#2 直线 [已选]" in scene, scene
 assert "选择无效" in scene and "已从场景对象重建画布" in scene, scene
 assert "#3 直线" in scene and "退出时共有 1 条线段、0 条圆弧" in scene, scene
 print("Scene command integration passed: stable IDs, multi-selection, redraw, restore and clear.")
+
+curves = run("\n".join([
+    "bezier", "point 100 300", "point 200 100", "point 400 300", "done",
+    "curveinfo 1", "setcp 1 1 240 150", "curveinfo 1", "undoedit", "curveinfo 1", "redo",
+    "translate 20 30", "setcp 1 1 300 200", "curveinfo 1",
+    "bspline 3 100 400 200 100 300 100 400 400 500 300", "setdegree 2 2", "delcp 2 1", "curveinfo 2",
+    "setdegree 2 99", "setcp 1 99 10 20", "bezier 1 2 3", "bspline 3 1 2 3 4", "objects",
+    "bezier", "point 10 10", "point 20 20", "undo", "cancel", "objects", "controls off", "controls on", "q", "",
+]))
+assert "P1 240 150" in curves and "P1 200 100" in curves and "P1 300 200" in curves, curves
+assert "#1 Bezier曲线" in curves and "#2 B样条曲线" in curves and "degree 2 knots" in curves, curves
+assert "控制点 4" in curves and curves.count("曲线操作失败：") == 4, curves
+assert "#3 " not in curves, curves
+print("Lab 4 command integration passed: both curves, draft lifecycle, exact controls, degree, deletion, transformed edits, history and atomic rejection.")

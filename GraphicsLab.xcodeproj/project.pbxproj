@@ -1896,6 +1896,7 @@
 				"65036FD92AE606130B978826",
 			);
 			"dependencies" = (
+				"E31FBAD22C885C55670205E2",
 				"4FE4768F356F45564893EA7E",
 				"1BCB94786A0D58D6B619D198",
 				"17408481E4E2BB5565EFD4A5",
@@ -1945,6 +1946,8 @@
 			"isa" = "PBXGroup";
 			"name" = "include";
 			"children" = (
+				"A54BF6EDFDB615C39B389059",
+				"44F1D61F5A21EDC87BD83DFB",
 				"25150BA5147B81E4BF6F2685",
 				"B7C21ABAFC72624CBD414483",
 				"AEB8B4C98ADE62611D30E704",
@@ -1971,6 +1974,7 @@
 			"isa" = "PBXGroup";
 			"name" = "tests";
 			"children" = (
+				"4AF35C4405FC36901CFDC2EA",
 				"8854BAE5D0F9F4C19FBC5372",
 				"93F9265E877D400EC593B014",
 				"50F4B29071DB63FD9B63F1D4",
@@ -2017,6 +2021,7 @@
 			"isa" = "PBXGroup";
 			"name" = "Products";
 			"children" = (
+				"8C81B4F3A4191764DF37CF65",
 				"F15ADDD3507C212830188B88",
 				"46E59166EC09551FBDF9CE18",
 				"95EDB29D397AF72853716745",
@@ -2131,6 +2136,7 @@
 		"98F54143AB4E86B28C3AFEE0" = {
 			"buildConfigurationList" = "247BF104A9AD002C539DA531";
 			"targets" = (
+				"5B1B6F4AFE9C617FE2489F13",
 				"6D1D9DA7A4C9C58BE4392647",
 				"6EDB62B2668BDA181589E4B6",
 				"7C5DCF9006AD5CD52543B4B4",
@@ -2397,6 +2403,109 @@
 		"C7890BF43B50DF5A59A63558" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "C18972EAB85DBEC7DDD2920C";
+		};
+		"3B2F093F73D9AFA79EE8C708" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"SKIP_INSTALL" = "YES";
+				"PRODUCT_NAME" = "curve_test";
+			};
+			"name" = "Debug";
+		};
+		"EBC6675ECADF60D0CC4A427D" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"SKIP_INSTALL" = "YES";
+				"PRODUCT_NAME" = "curve_test";
+			};
+			"name" = "Release";
+		};
+		"A1319583C1D555CA834639C9" = {
+			"isa" = "XCConfigurationList";
+			"defaultConfigurationIsVisible" = "0";
+			"defaultConfigurationName" = "Release";
+			"buildConfigurations" = (
+				"3B2F093F73D9AFA79EE8C708",
+				"EBC6675ECADF60D0CC4A427D",
+			);
+		};
+		"8C81B4F3A4191764DF37CF65" = {
+			"path" = "curve_test";
+			"isa" = "PBXFileReference";
+			"includeInIndex" = "0";
+			"explicitFileType" = "compiled.mach-o.executable";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
+		"4AF35C4405FC36901CFDC2EA" = {
+			"path" = "tests/curve_test.cpp";
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.cpp.cpp";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"777C30D47006A9C58FA27008" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "4AF35C4405FC36901CFDC2EA";
+		};
+		"3442326557716A822A7EDBB1" = {
+			"isa" = "PBXSourcesBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = (
+				"777C30D47006A9C58FA27008",
+			);
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"0C6BB7E6FD32A898C923D775" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "F15ADDD3507C212830188B88";
+		};
+		"E61CAA62C6D489ADF4D2D8DF" = {
+			"isa" = "PBXFrameworksBuildPhase";
+			"buildActionMask" = "2147483647";
+			"files" = (
+				"0C6BB7E6FD32A898C923D775",
+			);
+			"runOnlyForDeploymentPostprocessing" = "0";
+		};
+		"5B1B6F4AFE9C617FE2489F13" = {
+			"productType" = "com.apple.product-type.tool";
+			"productReference" = "8C81B4F3A4191764DF37CF65";
+			"buildConfigurationList" = "A1319583C1D555CA834639C9";
+			"productName" = "curve_test";
+			"isa" = "PBXNativeTarget";
+			"buildPhases" = (
+				"3442326557716A822A7EDBB1",
+				"E61CAA62C6D489ADF4D2D8DF",
+			);
+			"dependencies" = (
+				"B04A7687572C7948C0B02F40",
+			);
+			"name" = "curve_test";
+			"buildRules" = (
+			);
+		};
+		"6475807CB5ED5663B1342CCE" = {
+			"isa" = "PBXContainerItemProxy";
+			"containerPortal" = "98F54143AB4E86B28C3AFEE0";
+			"remoteGlobalIDString" = "5B1B6F4AFE9C617FE2489F13";
+			"remoteInfo" = "curve_test";
+			"proxyType" = "1";
+		};
+		"E31FBAD22C885C55670205E2" = {
+			"isa" = "PBXTargetDependency";
+			"target" = "5B1B6F4AFE9C617FE2489F13";
+			"targetProxy" = "6475807CB5ED5663B1342CCE";
+		};
+		"44F1D61F5A21EDC87BD83DFB" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.cpp.h";
+			"path" = "include/graphics/curve.hpp";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"A54BF6EDFDB615C39B389059" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.cpp.h";
+			"path" = "include/interaction/curve_editor.hpp";
+			"sourceTree" = "SOURCE_ROOT";
 		};
 	};
 	"rootObject" = "98F54143AB4E86B28C3AFEE0";

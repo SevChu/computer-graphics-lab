@@ -6,6 +6,7 @@
 #include "graphics/clip_line.hpp"
 #include "graphics/polygon.hpp"
 #include "graphics/transform2d.hpp"
+#include "graphics/curve.hpp"
 #include <optional>
 #include <variant>
 #include <utility>
@@ -26,14 +27,9 @@ struct ClipWindow {
     std::vector<Point> vertices; // One/two vertices represent a degenerate window.
     StrokeStyle stroke{{150,150,150}, 1, LineStyle::Dashed};
 };
-// Editable floating-point control data for lab 4; no mouse curve tool yet.
-struct BezierCurve {
-    std::vector<PointD> controlPoints;
-    StrokeStyle stroke{};
-};
 using Geometry = std::variant<LineSegment, ArcSegment, ArcByEndpoints,
                               ArcThroughThreePoints, Polygon, RegionFill,
-                              ClipWindow, BezierCurve>;
+                              ClipWindow, BezierCurve, BSplineCurve>;
 struct SceneObject {
     ObjectId id;
     Geometry geometry;

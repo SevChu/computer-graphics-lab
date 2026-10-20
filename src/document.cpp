@@ -47,6 +47,11 @@ void geometry(std::ostream& out, const Geometry& value) {
         } else if constexpr (std::is_same_v<T,RegionFill>) {
             out<<"REGION"; point(out,g.seed); out<<' '; color(out,g.color); out<<' '<<g.spans.size();
             for (auto span:g.spans) out<<' '<<span.y<<' '<<span.xBegin<<' '<<span.xEnd;
+        } else if constexpr (std::is_same_v<T,BSplineCurve>) {
+            out<<"BSPLINE "<<g.degree<<' '<<g.controlPoints.size();
+            for(auto p:g.controlPoints) out<<' '<<p.x<<' '<<p.y;
+            out<<' '<<g.knots.size(); for(auto u:g.knots) out<<' '<<u;
+            stroke(out,g.stroke);
         } else if constexpr (std::is_same_v<T,BezierCurve>) {
             out<<"BEZIER "<<g.controlPoints.size();
             for (auto p:g.controlPoints) out<<' '<<p.x<<' '<<p.y;
@@ -99,6 +104,12 @@ struct Reader {
             for(std::size_t i=0;i<n;++i) { auto y=value<int>(),a=value<int>(),b=value<int>(); region.spans.push_back({y,a,b}); }
             return region;
         }
+        if(type=="BSPLINE") {
+            BSplineCurve curve; curve.degree=value<int>(); const auto n=count(128);
+            for(std::size_t i=0;i<n;++i) { auto x=value<double>(),y=value<double>();curve.controlPoints.push_back({x,y}); }
+            const auto k=count(256);for(std::size_t i=0;i<k;++i) curve.knots.push_back(value<double>());
+            curve.stroke=stroke();validateBSpline(curve);return curve;
+        }
         if(type=="BEZIER") {
             BezierCurve curve; const auto n=count(128);
             for(std::size_t i=0;i<n;++i) { auto x=value<double>(),y=value<double>(); curve.controlPoints.push_back({x,y}); }
@@ -110,7 +121,8 @@ struct Reader {
 }
 std::string encodeDocument(const DocumentContent& content) {
     std::ostringstream out; out.imbue(std::locale::classic()); out<<std::setprecision(std::numeric_limits<double>::max_digits10);
-    out<<"CGLDOC 2\nCANVAS "<<content.scene.width<<' '<<content.scene.height<<"\nNEXT_ID "<<content.scene.nextId<<"\nDEFAULT";
+    const bool hasSpline=std::any_of(content.scene.objects.begin(),content.scene.objects.end(),[](const auto& o){return std::holds_alternative<BSplineCurve>(o.geometry);});
+    out<<"CGLDOC "<<(hasSpline?3:2)<<"\nCANVAS "<<content.scene.width<<' '<<content.scene.height<<"\nNEXT_ID "<<content.scene.nextId<<"\nDEFAULT";
     stroke(out,content.stroke); out<<" FILL "<<int(content.fill.enabled)<<' '; color(out,content.fill.color);
     out<<"\nOBJECTS "<<content.scene.objects.size()<<'\n';
     for(const auto& object:content.scene.objects) { out<<"OBJECT "<<object.id<<' '; geometry(out,object.geometry); matrix(out,object.transform); out<<'\n'; }
@@ -126,14 +138,14 @@ std::string encodeDocument(const DocumentContent& content) {
 DocumentContent decodeDocument(const std::string& text) {
     if(text.size()>kMaxFileBytes) throw std::length_error("文档超过 16 MiB 限制");
     Reader r(text); r.word("CGLDOC"); const auto version=r.value<int>();
-    if(version!=1 && version!=2) throw std::invalid_argument("不支持此文档版本");
+    if(version!=1 && version!=2 && version!=3) throw std::invalid_argument("不支持此文档版本");
     DocumentContent result; r.word("CANVAS"); result.scene.width=r.value<int>(); result.scene.height=r.value<int>();
     if(result.scene.width!=800 || result.scene.height!=600) throw std::invalid_argument("当前仅支持 800 × 600 文档");
     r.word("NEXT_ID"); result.scene.nextId=r.id(); r.word("DEFAULT"); result.stroke=r.stroke(); result.fill=r.fill();
     r.word("OBJECTS"); auto n=r.count(10000);
     for(std::size_t i=0;i<n;++i) {
         r.word("OBJECT"); auto id=r.id(); auto g=r.geometry();
-        auto transform=version==2 ? r.matrix() : Affine2D{};
+        auto transform=version>=2 ? r.matrix() : Affine2D{};
         result.scene.objects.push_back({id,std::move(g),transform});
     }
     r.word("CLIPPED"); n=r.count(result.scene.objects.size());
@@ -141,7 +153,7 @@ DocumentContent decodeDocument(const std::string& text) {
         r.word("CLIP"); auto id=r.id(); bool visible=r.count(1)!=0;
         std::optional<LineSegment> line;
         if(visible) { auto value=r.geometry(); if(!std::holds_alternative<LineSegment>(value)) throw std::invalid_argument("裁剪结果必须是直线"); line=std::get<LineSegment>(value); }
-        auto transform=version==2 ? r.matrix() : Affine2D{};
+        auto transform=version>=2 ? r.matrix() : Affine2D{};
         result.scene.clipped.push_back({id,line,transform});
     }
     r.word("END"); r.in>>std::ws; if(!r.in.eof()) throw std::invalid_argument("文档末尾有额外数据");

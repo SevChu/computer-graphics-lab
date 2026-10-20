@@ -2,6 +2,7 @@
 
 #include "graphics/canvas.hpp"
 #include "graphics/transform2d.hpp"
+#include "interaction/curve_editor.hpp"
 
 #include <functional>
 #include <string>
@@ -15,7 +16,7 @@ namespace platform {
 using InputHandler = std::function<bool(const std::string&)>;
 
 // UI layout is independent of geometry coordinates.
-inline constexpr int kSidebarWidth = 200;
+inline constexpr int kSidebarWidth = 240;
 inline std::optional<graphics::Point> canvasPointFromClient(graphics::Point point,
                                                            int width, int height) {
     if (point.x < kSidebarWidth || point.y < 0 || point.y >= height) return std::nullopt;
@@ -44,6 +45,8 @@ struct DocumentMenuState {
 // All callbacks execute on the window thread.
 struct WindowCallbacks {
     InputHandler onInput;
+    std::function<interaction::CurvePanelState()> curveState;
+    std::function<void()> onPointerCancel, onPointerReleaseOutside;
     std::function<DocumentMenuState()> documentState;
     std::function<void()> onNewDocument, onUndoEdit, onRedoEdit;
     std::function<void(const std::string&)> onOpenDocument, onSaveDocument;

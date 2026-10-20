@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 8, "sidebar must expose seven drawing tools and selection");
+    expect(cb.tools.size() == 10, "sidebar must expose original tools and two curve tools");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -491,6 +491,37 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onTranslateTo(graphics::ReferencePointMode::Custom);cb.onToolSelected(lineId);
     expect(!cb.documentState().transformActive&&canvas.pixels()==customMove,"tool change cancels translation draft");
     expect(!cb.onInput("q"), "q must request window shutdown");
+    cb.onNewDocument();cb.onInput("bezier");
+    expect(cb.curveState().creating&&!cb.curveState().canFinish,"curve tool begins draft");
+    cb.onCanvasModifiedClick({100,300},false);cb.onCanvasRelease({100,300});
+    cb.onCanvasModifiedClick({200,100},false);cb.onCanvasRelease({200,100});
+    cb.onInput("point 400 300");
+    expect(cb.curveState().count==3&&cb.curveState().canFinish,"mouse and console share draft");
+    const auto beforeCurve=canvas.pixels();cb.onCanvasMove(graphics::Point{500,200});
+    expect(canvas.pixels()==beforeCurve,"hover preview is not committed");cb.onFinish();
+    expect(cb.curveState().id&&cb.curveState().count==3&&!cb.curveState().creating,"finish excludes hovering point and selects curve");
+    const auto curveId=cb.curveState().id;const auto originalCurve=canvas.pixels();
+    cb.onCanvasModifiedClick({200,100},false);cb.onCanvasMove(graphics::Point{240,150});
+    expect(cb.curveState().dragging&&canvas.pixels()==originalCurve,"mouse drag preview keeps committed pixels");
+    cb.onCancel();expect(!cb.curveState().dragging&&canvas.pixels()==originalCurve,"escape restores drag");
+    cb.onCanvasModifiedClick({200,100},false);cb.onCanvasMove(graphics::Point{240,150});cb.onCanvasMove(std::nullopt);cb.onPointerReleaseOutside();
+    expect(!cb.curveState().dragging&&canvas.pixels()!=originalCurve,"release outside commits last valid point");
+    cb.onUndoEdit();expect(canvas.pixels()==originalCurve,"drag is one history step");cb.onRedoEdit();
+    cb.onTranslate(20,30);cb.onCanvasModifiedClick({260,180},false);cb.onCanvasMove(graphics::Point{280,200});cb.onCanvasRelease({280,200});
+    expect(cb.curveState().position.x==280&&cb.curveState().position.y==200,"transformed handles use world coordinates");
+    const auto stable=canvas.pixels();cb.onInput("setcp "+std::to_string(curveId)+" 99 1 2");
+    expect(canvas.pixels()==stable&&!cb.curveState().message.empty(),"bad command preserves curve with visible error");
+    cb.onInput("bspline");cb.onInput("degree 3");cb.onInput("point 100 400");cb.onInput("point 200 200");cb.onInput("point 350 200");
+    cb.onFinish();expect(cb.curveState().creating&&cb.curveState().count==3,"insufficient controls preserve draft");
+    cb.onCanvasClick({500,400});cb.onCanvasRelease({500,400});cb.onCanvasDoubleClick({500,400});
+    expect(cb.curveState().spline&&cb.curveState().count==4&&!cb.curveState().creating,"double click completes without duplicate");
+    auto splineId=cb.curveState().id;cb.onInput("setdegree "+std::to_string(splineId)+" 2");
+    expect(cb.curveState().degree==2,"console changes selected spline degree");
+    cb.onCanvasClick({200,200});cb.onCanvasMove(graphics::Point{230,220});cb.onPointerCancel();
+    expect(!cb.curveState().dragging&&cb.curveState().position.x==200,"focus loss cancels drag");
+    cb.onInput("controls off");expect(!cb.curveState().showControls,"control polygon toggle");
+    cb.onInput("bezier");cb.onInput("c");cb.onCanvasClick({20,20});expect(cb.curveState().count==1,"clear leaves curve tool usable");
+    cb.onCancel();expect(cb.curveState().creating&&cb.curveState().count==0,"cancel ready for new curve");
     std::cout << "Application callback integration passed.\n";
 }
 } // namespace platform

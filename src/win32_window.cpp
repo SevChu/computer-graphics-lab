@@ -40,6 +40,9 @@ struct WindowState {
     WindowCallbacks callbacks;
     HWND window = nullptr;
     HWND toolList = nullptr;
+    HWND curveInfo=nullptr,curveError=nullptr,curveDegree=nullptr,curveX=nullptr,curveY=nullptr;
+    std::vector<std::pair<int,HWND>> curveButtons;
+    HMENU curveMenu=nullptr;
     HFONT font = nullptr;
     std::unique_ptr<Win32DocumentUi> documentUi;
     std::atomic<bool> stopping{false};
@@ -101,6 +104,45 @@ DWORD WINAPI readConsoleLines(void* parameter) {
     return 0;
 }
 
+std::wstring wide(const std::string& text) {
+    if(text.empty()) return {};
+    int n=MultiByteToWideChar(CP_UTF8,0,text.data(),int(text.size()),nullptr,0);
+    std::wstring result(n,L' ');MultiByteToWideChar(CP_UTF8,0,text.data(),int(text.size()),result.data(),n);return result;
+}
+bool curveEnabled(const interaction::CurvePanelState& s,int tag) {
+    switch(tag) {
+        case 3:case 7:case 8:case 12:return s.visible&&s.spline;
+        case 4:case 13:return s.id&&s.point>=0;
+        case 5:return s.canDelete;
+        case 9:return s.canFinish;
+        case 10:return s.creating&&s.count>0;
+        case 11:return s.creating||s.dragging;
+        case 14:return s.id!=0;
+        default:return true;
+    }
+}
+void curveAction(WindowState& state,int tag) {
+    const auto st=state.callbacks.curveState();std::string command;
+    const auto field=[](HWND h) {
+        wchar_t value[128]{};GetWindowTextW(h,value,128);
+        std::string result;for(auto c:std::wstring(value)) result+=c<128?char(c):'?';return result;
+    };
+    if(tag==1) command="bezier";
+    else if(tag==2) command="bspline";
+    else if(tag==9) command="done";
+    else if(tag==10) command="undo";
+    else if(tag==11) command="cancel";
+    else if(tag==14) command="select";
+    else if(tag==12) {SetFocus(state.curveDegree);return;}
+    else if(tag==13) {SetFocus(state.curveX);return;}
+    else if(tag==3||tag==7||tag==8) command=(st.creating?"degree ":"setdegree "+std::to_string(st.id)+" ")+
+        (tag==3?field(state.curveDegree):std::to_string(st.degree+(tag==7?-1:1)));
+    else if(tag==4) command="setcp "+std::to_string(st.id)+" "+std::to_string(st.point)+" "+field(state.curveX)+" "+field(state.curveY);
+    else if(tag==5) command="delcp "+std::to_string(st.id)+" "+std::to_string(st.point);
+    else if(tag==6) command=st.showControls?"controls off":"controls on";
+    if(!command.empty()) state.callbacks.onInput(command);
+    SetFocus(state.window);
+}
 void refreshWindow(WindowState& state) {
     // Accelerator dispatch also respects disabled menu items: update after each
     // edit, not only when the user opens a menu.
@@ -117,6 +159,23 @@ void refreshWindow(WindowState& state) {
             if (state.callbacks.tools[i].id == selected) index = static_cast<int>(i);
         }
         SendMessageW(state.toolList, LB_SETCURSEL, index, 0);
+    }
+    if(state.callbacks.curveState && state.curveInfo) {
+        const auto st=state.callbacks.curveState();
+        std::wstring info=st.visible?(std::wstring(st.spline?L"B 样条":L"Bézier")+L" · "+std::to_wstring(st.degree)+L" 次 · "+std::to_wstring(st.count)+L" 个点"):L"曲线参数：选择曲线工具或曲线";
+        if(st.point>=0) info+=L"\n当前 P"+std::to_wstring(st.point);
+        SetWindowTextW(state.curveInfo,info.c_str());SetWindowTextW(state.curveError,wide(st.message).c_str());
+        const auto update=[](HWND h,const std::wstring& value) {if(GetFocus()!=h) SetWindowTextW(h,value.c_str());};
+        update(state.curveDegree,std::to_wstring(st.degree));
+        const auto number=[](double n) {std::wostringstream out;out.precision(8);out<<n;return out.str();};
+        update(state.curveX,st.point>=0?number(st.position.x):L"");update(state.curveY,st.point>=0?number(st.position.y):L"");
+        EnableWindow(state.curveDegree,st.visible&&st.spline);EnableWindow(state.curveX,st.id&&st.point>=0);EnableWindow(state.curveY,st.id&&st.point>=0);
+        for(auto [tag,button]:state.curveButtons) {
+            EnableWindow(button,curveEnabled(st,tag));
+            if(tag==6) SendMessageW(button,BM_SETCHECK,st.showControls?BST_CHECKED:BST_UNCHECKED,0);
+        }
+        for(int tag=1;tag<=14;++tag) EnableMenuItem(state.curveMenu,2000+tag,MF_BYCOMMAND|(curveEnabled(st,tag)?MF_ENABLED:MF_GRAYED));
+        CheckMenuItem(state.curveMenu,2006,MF_BYCOMMAND|(st.showControls?MF_CHECKED:MF_UNCHECKED));
     }
     InvalidateRect(state.window, nullptr, FALSE);
 }
@@ -155,6 +214,14 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     if (!state) return DefWindowProcW(window, message, wParam, lParam);
 
     switch (message) {
+    case WM_ACTIVATE:
+        if(LOWORD(wParam)==WA_INACTIVE && state->callbacks.onPointerCancel) {
+            state->callbacks.onPointerCancel();refreshWindow(*state);
+        }
+        return 0;
+    case WM_CANCELMODE:
+        if(state->callbacks.onPointerCancel) {state->callbacks.onPointerCancel();refreshWindow(*state);}
+        return 0;
     case WM_INITMENUPOPUP:
         if (HIWORD(lParam)) return DefWindowProcW(window, message, wParam, lParam);
         try {
@@ -168,6 +235,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             const auto point = canvasPointFromClient({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)},
                                                     state->canvas.width(), state->canvas.height());
             if (state->callbacks.onCanvasMove) state->callbacks.onCanvasMove(point);
+            if(state->callbacks.curveState) {const auto c=state->callbacks.curveState();SetCursor(LoadCursorW(nullptr,c.dragging||c.hoverHandle?IDC_HAND:IDC_ARROW));}
             TRACKMOUSEEVENT tracking{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window, 0};
             TrackMouseEvent(&tracking);
             refreshWindow(*state);
@@ -185,6 +253,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             const auto point = canvasPointFromClient({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)},
                                                     state->canvas.width(), state->canvas.height());
             if (point && state->callbacks.onCanvasRelease) state->callbacks.onCanvasRelease(*point);
+            else if(state->callbacks.onPointerReleaseOutside) state->callbacks.onPointerReleaseOutside();
             refreshWindow(*state);
         } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
         return 0;
@@ -213,6 +282,10 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_COMMAND:
         try {
+            if(LOWORD(wParam)>=2001 && LOWORD(wParam)<=2014) {
+                if(curveEnabled(state->callbacks.curveState(),LOWORD(wParam)-2000)) curveAction(*state,LOWORD(wParam)-2000);
+                refreshWindow(*state);return 0;
+            }
             if (lParam == 0 && state->documentUi && state->documentUi->handleCommand(LOWORD(wParam))) {
                 if (IsWindow(window)) refreshWindow(*state);
                 return 0;
@@ -296,11 +369,8 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         if(state->callbacks.instruction) {
             const auto current=state->callbacks.instruction(); if(!current.empty()) instruction=current;
         }
-        RECT help{16, state->canvas.height() - 174, kSidebarWidth - 16, state->canvas.height() - 62};
+        RECT help{16, 515, kSidebarWidth - 16, 598};
         DrawTextW(dc, instruction.c_str(), -1, &help, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
-        SetTextColor(dc, RGB(95, 103, 115));
-        RECT hint{16, state->canvas.height() - 52, kSidebarWidth - 12, state->canvas.height() - 8};
-        DrawTextW(dc, L"Esc / 画布右键取消\n控制台 m 循环切换", -1, &hint, DT_LEFT | DT_WORDBREAK);
         SelectObject(dc, oldFont);
 
         // 画布位于侧栏右侧，画布内部仍为 800 × 600。
@@ -385,7 +455,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         state.toolList = CreateWindowExW(0, L"LISTBOX", L"绘图工具",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
             kPanelPadding, kToolListTop, kSidebarWidth - 2 * kPanelPadding,
-            canvas.height() - kToolListTop - 194, state.window,
+            196, state.window,
             reinterpret_cast<HMENU>(kToolListId), instance, nullptr);
         if (!state.toolList) throw std::runtime_error("无法创建工具选择面板。");
         SendMessageW(state.toolList, WM_SETFONT, reinterpret_cast<WPARAM>(state.font), TRUE);
@@ -397,6 +467,28 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
             if (result == LB_ERR || result == LB_ERRSPACE)
                 throw std::runtime_error("无法添加绘图工具。");
         }
+        const auto child=[&](const wchar_t* cls,const wchar_t* label,int id,int x,int y,int w,int h,DWORD extra=0) {
+            HWND control=CreateWindowExW(0,cls,label,WS_CHILD|WS_VISIBLE|extra,x,y,w,h,state.window,reinterpret_cast<HMENU>(INT_PTR(id)),instance,nullptr);
+            if(!control) throw std::runtime_error("无法创建曲线面板");
+            SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;
+        };
+        const auto button=[&](const wchar_t* label,int tag,int x,int y,int w,DWORD extra=BS_PUSHBUTTON) {
+            auto h=child(L"BUTTON",label,2000+tag,x,y,w,28,WS_TABSTOP|extra);state.curveButtons.push_back({tag,h});return h;
+        };
+        state.curveInfo=child(L"STATIC",L"",2100,16,258,208,38);
+        child(L"STATIC",L"次数",2101,16,302,34,24);
+        state.curveDegree=child(L"EDIT",L"3",2102,54,299,50,24,WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL);
+        button(L"−",7,108,297,30);button(L"+",8,138,297,30);button(L"应用",3,172,297,54);
+        child(L"STATIC",L"X",2103,16,339,16,22);state.curveX=child(L"EDIT",L"",2104,34,335,80,24,WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL);
+        child(L"STATIC",L"Y",2105,122,339,16,22);state.curveY=child(L"EDIT",L"",2106,140,335,84,24,WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL);
+        button(L"应用坐标",4,12,370,104);button(L"删除控制点",5,120,370,108);
+        button(L"显示控制折线",6,16,407,200,BS_AUTOCHECKBOX);
+        button(L"完成",9,12,443,68);button(L"撤回点",10,82,443,76);button(L"取消",11,160,443,68);
+        state.curveError=child(L"STATIC",L"",2107,16,476,208,32);
+        state.curveMenu=CreatePopupMenu();
+        for(auto entry:std::vector<std::pair<int,const wchar_t*>>{{1,L"新建 Bézier 曲线"},{2,L"新建 B 样条曲线"},{9,L"完成当前曲线"},{10,L"撤回最后一个控制点"},{11,L"取消当前绘制"},{14,L"编辑选中曲线的控制点"},{12,L"设置 B 样条次数…"},{13,L"设置控制点坐标…"},{5,L"删除选中控制点"},{6,L"显示控制折线"}})
+            AppendMenuW(state.curveMenu,MF_STRING,2000+entry.first,entry.second);
+        AppendMenuW(GetMenu(state.window),MF_POPUP,reinterpret_cast<UINT_PTR>(state.curveMenu),L"曲线");DrawMenuBar(state.window);
         refreshWindow(state);
     } catch (...) {
         DestroyWindow(state.window);
@@ -417,14 +509,24 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
     while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
         // Translate before the sidebar/drawing shortcuts, including when the
         // tool list owns focus. Native modal dialogs keep their own key handling.
-        if (state.documentUi && state.documentUi->translate(message)) continue;
+        const bool editing=GetFocus()==state.curveDegree||GetFocus()==state.curveX||GetFocus()==state.curveY;
+        if(editing && message.message==WM_KEYDOWN) {
+            if((GetKeyState(VK_CONTROL)&0x8000) && message.wParam=='A') {SendMessageW(GetFocus(),EM_SETSEL,0,-1);continue;}
+            if(message.wParam==VK_RETURN) {curveAction(state,GetFocus()==state.curveDegree?3:4);refreshWindow(state);continue;}
+            if(message.wParam==VK_ESCAPE) {SetFocus(state.window);refreshWindow(state);continue;}
+        }
+        if (!(editing && message.message==WM_KEYDOWN && (message.wParam=='Z'||message.wParam=='Y'))
+            && state.documentUi && state.documentUi->translate(message)) continue;
         // Drawing actions also work while the sidebar owns keyboard focus.
-        if (message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE
+        if(editing && message.message==WM_KEYDOWN && message.wParam==VK_TAB) {
+            SetFocus(GetFocus()==state.curveX?state.curveY:state.window);continue;
+        }
+        if (!editing && message.message == WM_KEYDOWN && (message.wParam == VK_ESCAPE
             || message.wParam == VK_RETURN || message.wParam == VK_BACK)) {
             SendMessageW(state.window, WM_KEYDOWN, message.wParam, 0);
             continue;
         }
-        if (message.message == WM_KEYDOWN && message.wParam == VK_TAB) {
+        if (!editing && message.message == WM_KEYDOWN && message.wParam == VK_TAB) {
             SetFocus(GetFocus() == state.toolList ? state.window : state.toolList);
             continue;
         }

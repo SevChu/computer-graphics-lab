@@ -14,6 +14,7 @@
 #include "interaction/arc_tool.hpp"
 #include "interaction/arc3_tool.hpp"
 #include "interaction/polygon_tool.hpp"
+#include "interaction/curve_editor.hpp"
 #include "console_encoding.hpp"
 #include "canvas_window.hpp"
 #include "graphics/scanline_fill.hpp"
@@ -34,7 +35,7 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3, Polygon, Fill, ClipRect, ClipConvex, Select };
+enum class DrawMode { Line, Arc, Arc3, Polygon, Fill, ClipRect, ClipConvex, Select, Bezier, BSpline };
 
 bool parsePolygon(const std::string& input, graphics::Polygon& polygon) {
     std::istringstream stream(input);
@@ -180,6 +181,7 @@ int main() {
 
     graphics::Document document(800, 600);
     auto& scene = document.scene();
+    interaction::CurveEditor curves(document);
     const auto polygonCount = [&] {
         auto count = scene.count<graphics::Polygon>();
         for (const auto& object : scene.objects())
@@ -214,6 +216,7 @@ int main() {
     auto& currentFill = document.fill();
     DrawMode mode = DrawMode::Line;
 
+    std::cout << "曲线：bezier / bspline；point x y，degree n，done / undo / cancel；直接创建 bezier 坐标对... / bspline 次数 坐标对...；curveinfo ID，setcp ID 编号 x y，delcp ID 编号，setdegree ID 次数，controls on|off。\n";
     std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
     std::cout << "平移：顶部 变换 → 平移；translate dx dy 输入位移，translate-to 使用重心，translate-to custom 自定义参考点。\n";
     std::cout << "计算机图形学实验：直线 / 圆弧 / 多边形扫描线填充\n"
@@ -244,6 +247,7 @@ int main() {
               << "      三点圆弧三次点击（起点→终点→弧上一点）。\n";
 
     const auto cancelTools = [&] {
+        curves.cancel();
         translationActive=false; translationReference.reset(); translationIds.clear(); translationError.clear();
         lineTool.cancel(); arcTool.cancel(); arc3Tool.cancel(); polygonTool.cancel();
         clipPoints.clear();
@@ -280,6 +284,9 @@ int main() {
             if(translationReference) marker(*translationReference,{230,130,30});
             if(hoverPoint) marker({double(hoverPoint->x),double(hoverPoint->y)},{50,110,220});
             draftPreview=std::move(preview); return;
+        }
+        if(curves.creating || (mode==DrawMode::Select && curves.state().visible)) {
+            draftPreview=canvas;curves.overlay(*draftPreview);return;
         }
         if (mode == DrawMode::Select) {
             if (scene.selection().empty()) { draftPreview.reset(); return; }
@@ -539,10 +546,16 @@ int main() {
         refreshPreview();
     };
     const auto finishDraft = [&] {
+        if(curves.creating) {
+            try { if(curves.finish()) {mode=DrawMode::Select;redraw();refreshPreview();} }
+            catch(const std::exception& e) {curves.message=e.what();std::cout<<e.what()<<'\n';}
+            return;
+        }
         if (isClipMode()) finishClip();
         else finishPolygon();
     };
     const auto undoDraftPoint = [&] {
+        if(curves.creating) {curves.undoPoint();refreshPreview();return;}
         if(translationActive) return;
         if (mode == DrawMode::Arc) {
             arcTool.undo(); hoverPoint.reset(); arcMessage.clear(); refreshPreview(); return;
@@ -561,6 +574,7 @@ int main() {
         if (selected == mode && !translationActive) return; // 重选当前工具不丢失已选起点。
         mode = selected;
         cancelTools();
+        if(mode==DrawMode::Bezier || mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);
         std::cout << "已切换到"
           << (mode == DrawMode::Line ? "直线"
               : mode == DrawMode::Arc ? "圆心角圆弧"
@@ -568,6 +582,8 @@ int main() {
               : mode == DrawMode::Polygon ? "多边形"
               : mode == DrawMode::Fill ? "区域填充"
               : mode == DrawMode::ClipRect ? "矩形裁剪"
+              : mode == DrawMode::Bezier ? "Bézier 曲线"
+              : mode == DrawMode::BSpline ? "B 样条曲线"
               : mode == DrawMode::Select ? "选择图形" : "凸多边形裁剪")
           << "模式。\n";
     };
@@ -633,7 +649,42 @@ int main() {
             catch(const std::exception& e) { translationError=L"平移失败，请重新选点或按 Esc 取消"; std::cout<<e.what()<<'\n'; }
         }
     };
+    const auto curveCommand = [&](const std::string& input) {
+        std::istringstream in(input);std::string command;in>>command;
+        if(command!="bezier" && command!="bspline" && command!="point" && command!="degree"
+            && command!="setdegree" && command!="setcp" && command!="delcp" && command!="curveinfo"
+            && command!="controls" && command!="cancel") return false;
+        const auto end=[&] {if(!(in>>std::ws).eof()) throw std::invalid_argument("参数过多或格式错误");};
+        try {
+            curves.message.clear();
+            if(command=="cancel") {end();if(curves.dragging()) curves.cancelDrag();else {cancelTools();if(mode==DrawMode::Bezier||mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);}}
+            else if(command=="bezier"||command=="bspline") {
+                if((in>>std::ws).eof()) {selectMode(command=="bezier"?DrawMode::Bezier:DrawMode::BSpline);if(!curves.creating) curves.begin(command=="bspline");}
+                else {
+                    int degree=3;if(command=="bspline"&&!(in>>degree)) throw std::invalid_argument("缺少 B 样条次数");
+                    std::vector<graphics::PointD> pts;
+                    while(!(in>>std::ws).eof()) {graphics::PointD p;if(!(in>>p.x>>p.y)) throw std::invalid_argument("需要成对的控制点坐标");pts.push_back(p);if(pts.size()>128) throw std::invalid_argument("最多128个控制点");}
+                    graphics::Geometry g=graphics::BezierCurve{pts,currentStyle};
+                    if(command=="bspline") g=graphics::BSplineCurve{pts,degree,graphics::uniformClampedKnots(pts.size(),degree),currentStyle};
+                    auto id=scene.add(g);cancelTools();mode=DrawMode::Select;scene.select({id});
+                    std::cout<<"已创建曲线 #"<<id<<'\n';
+                }
+            } else if(command=="point") {graphics::PointD p;if(!(in>>p.x>>p.y)) throw std::invalid_argument("point x y");end();curves.append(p);}
+            else if(command=="degree") {int p;if(!(in>>p)) throw std::invalid_argument("degree 次数");end();curves.setDegree(p);}
+            else if(command=="setdegree") {graphics::ObjectId id;int p;if(!(in>>id>>p)) throw std::invalid_argument("setdegree ID 次数");end();curves.setDegree(p,id);}
+            else if(command=="setcp"||command=="delcp") {
+                graphics::ObjectId id;int index;graphics::PointD p{};
+                if(!(in>>id>>index)||(command=="setcp"&&!(in>>p.x>>p.y))) throw std::invalid_argument("setcp ID 编号 x y / delcp ID 编号");
+                end();curves.setPoint(id,index,p,command=="delcp");
+            } else if(command=="curveinfo") {graphics::ObjectId id;if(!(in>>id)) throw std::invalid_argument("curveinfo ID");end();curves.info(id,std::cout);}
+            else if(command=="controls") {std::string value;in>>value;end();if(value!="on"&&value!="off") throw std::invalid_argument("controls on|off");curves.showControls=value=="on";}
+            redraw();refreshPreview();
+        } catch(const std::exception& e) {curves.message=e.what();std::cout<<"曲线操作失败："<<e.what()<<'\n';}
+        return true;
+    };
     const auto handleInput = [&](const std::string& input) {
+        if((mode==DrawMode::Bezier||mode==DrawMode::BSpline)&&!curves.creating) curves.begin(mode==DrawMode::BSpline);
+        if(curveCommand(input)) return true;
         if(input.rfind("translate ",0)==0) {
             try {
                 double dx,dy; std::istringstream in(input.substr(10));
@@ -717,10 +768,10 @@ int main() {
         if (input == "clip") { selectMode(DrawMode::ClipRect); return true; }
         if (input == "clipc") { selectMode(DrawMode::ClipConvex); return true; }
         if (input == "poly") { selectMode(DrawMode::Polygon); return true; }
-        if ((input.empty() || input == "done") && (mode == DrawMode::Polygon || isClipMode())) {
+        if ((input.empty() || input == "done") && (curves.creating || mode == DrawMode::Polygon || isClipMode())) {
             finishDraft(); return true;
         }
-        if (input == "undo" && (mode == DrawMode::Polygon || mode == DrawMode::Arc || isClipMode())) {
+        if (input == "undo" && (curves.creating || mode == DrawMode::Polygon || mode == DrawMode::Arc || isClipMode())) {
             undoDraftPoint(); return true;
         }
         if (input.rfind("poly ", 0) == 0) {
@@ -941,6 +992,10 @@ int main() {
 
         callbacks.onCanvasClick = [&](graphics::Point point) {
             if(translationActive) { translationClick(point); return; }
+            if(!curves.creating&&(mode==DrawMode::Bezier||mode==DrawMode::BSpline)) curves.begin(mode==DrawMode::BSpline);
+            if(curves.creating || mode==DrawMode::Select) {
+                try {if(curves.press(point)) {refreshPreview();return;}} catch(const std::exception& e) {curves.message=e.what();return;}
+            }
             std::cout << '\n';
             if (mode == DrawMode::Select) {
                 scene.selectAt(point); refreshPreview();
@@ -1027,11 +1082,14 @@ int main() {
         callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
             if(translationActive) { translationClick(point); return; }
             if (mode == DrawMode::Select) {
+                if(!shift) {click(point);return;}
+                curves.cancelDrag();
                 scene.selectAt(point, shift); refreshPreview();
                 std::cout << "已选中 " << scene.selection().size() << " 个图形。\n> " << std::flush;
             } else click(point);
         };
         callbacks.onCanvasDoubleClick = [&](graphics::Point) {
+            if(curves.creating) {curves.cancelDrag();finishDraft();return true;}
             if(translationActive || mode==DrawMode::Select) return true;
             if (mode == DrawMode::Arc) return true; // Ignore the second press at the same location.
             if (!isClipMode()) return false;
@@ -1041,6 +1099,10 @@ int main() {
             return true;
         };
         callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
+            if(!translationActive && (curves.creating || mode==DrawMode::Select)) {
+                try {curves.move(point);} catch(const std::exception& e) {curves.message=e.what();}
+                refreshPreview();return;
+            }
             if(translationActive) { hoverPoint=point; refreshPreview(); return; }
             if (mode == DrawMode::Arc) {
                 hoverPoint = point; refreshPreview(); return;
@@ -1050,14 +1112,20 @@ int main() {
             refreshPreview();
         };
         callbacks.onCanvasRelease = [&](graphics::Point point) {
+            if(curves.dragging()) {
+                try {curves.move(point);curves.release();redraw();} catch(const std::exception& e) {curves.message=e.what();curves.cancelDrag();}
+                refreshPreview();return;
+            }
             if (mode != DrawMode::ClipRect || clipPoints.size() != 1) return;
             const auto first = clipPoints.front();
             if (std::abs(point.x - first.x) <= 3 && std::abs(point.y - first.y) <= 3) return;
             clipPoints.push_back(point); hoverPoint.reset(); finishClip();
         };
         callbacks.onCancel = [&] {
+            if(curves.dragging()) {curves.cancelDrag();refreshPreview();return;}
             const bool wasTranslating=translationActive;
             cancelTools();
+            if(mode==DrawMode::Bezier||mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);
             if (mode == DrawMode::Select && !wasTranslating) scene.clearSelection();
             refreshPreview();
             std::cout << "\n已取消当前选点。\n> " << std::flush;
@@ -1070,6 +1138,7 @@ int main() {
         };
 
         callbacks.title = [&] {
+            if(curves.creating) return std::wstring(curves.spline?L"B 样条曲线":L"Bézier 曲线")+L"｜已选 "+std::to_wstring(curves.draft.size())+L" 个控制点｜单击添加，完成按钮提交";
             if(translationActive) {
                 if(!translationError.empty()) return std::wstring(L"平移｜")+translationError;
                 if(!translationReference) return std::wstring(L"平移｜请单击任意参考点｜Esc / 右键取消");
@@ -1134,6 +1203,11 @@ int main() {
             return std::wstring(L"图形学实验一");
         };
         callbacks.instruction = [&]() -> std::wstring {
+            if(!translationActive && curves.state().visible) {
+                const auto state=curves.state();
+                if(state.creating) return std::wstring(L"单击添加，拖动已有点。\n完成 / Enter 提交；右键取消。\n")+(state.canFinish?L"已满足绘制条件。":L"还需 "+std::to_wstring((state.spline?state.degree+1:2)-state.count)+L" 个控制点。");
+                return L"拖动控制点调整曲线。\n侧栏输入画布坐标可精确定位。\nEsc 取消拖动；编辑菜单撤销。";
+            }
             if(!translationActive) return {};
             return translationReference
                 ? L"平移：指定目标点\n\n橙色十字为参考点。\n移动预览，单击确认。\nEsc / 右键取消。"
@@ -1153,9 +1227,14 @@ int main() {
              L"沿边界选至少3个点，\n回车/双击完成。每次\n独立裁剪原线段。"},
         };
         callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择。\n顶部 变换 → 平移。\n空白处或Esc取消。"});
+        callbacks.tools.push_back({static_cast<int>(DrawMode::Bezier),L"Bézier 曲线",L"单击添加控制点，完成按钮提交。"});
+        callbacks.tools.push_back({static_cast<int>(DrawMode::BSpline),L"B 样条曲线",L"设置次数，单击添加控制点。"});
+        callbacks.curveState = [&] {auto s=curves.state();if(translationActive) s.visible=false;return s;};
+        callbacks.onPointerCancel = [&] {curves.cancelDrag();refreshPreview();};
+        callbacks.onPointerReleaseOutside = [&] {curves.release();redraw();refreshPreview();};
         callbacks.selectedTool = [&] { return static_cast<int>(mode); };
         callbacks.onToolSelected = [&](int id) {
-            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::Select)) return;
+            if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::BSpline)) return;
             selectMode(static_cast<DrawMode>(id));
             refreshPreview();
             std::cout << "> " << std::flush;
@@ -1224,15 +1303,19 @@ int main() {
         };
         callbacks.onSaveDocument = [&](const std::string& path) { document.save(path); };
         callbacks.onStrokeColor = [&](graphics::Color color) {
+            curves.cancelDrag();
             document.setStrokeColor(color, mode == DrawMode::Select); redraw(); refreshPreview();
         };
         callbacks.onFillColor = [&](graphics::Color color) {
+            curves.cancelDrag();
             document.setFillColor(color, mode == DrawMode::Select); redraw(); refreshPreview();
         };
         callbacks.onStrokeWidth = [&](int width) {
+            curves.cancelDrag();
             document.setWidth(width, mode == DrawMode::Select); redraw(); refreshPreview();
         };
         callbacks.onLineStyle = [&](graphics::LineStyle style) {
+            curves.cancelDrag();
             document.setLineStyle(style, mode == DrawMode::Select); redraw(); refreshPreview();
         };
 

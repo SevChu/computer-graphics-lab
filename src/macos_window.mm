@@ -40,6 +40,13 @@ struct WindowState {
 @property(nonatomic, strong) GraphicsView* canvasView;
 @property(nonatomic, strong) NSTableView* toolList;
 @property(nonatomic, strong) NSTextField* instructions;
+@property(nonatomic, strong) NSTextField* curveInfo;
+@property(nonatomic, strong) NSTextField* curveError;
+@property(nonatomic, strong) NSTextField* curveDegree;
+@property(nonatomic, strong) NSTextField* curveX;
+@property(nonatomic, strong) NSTextField* curveY;
+@property(nonatomic, strong) NSMutableArray<NSButton*>* curveButtons;
+- (void)curveAction:(id)sender;
 @property(nonatomic, strong) NSAlert* styleAlert;
 @property(nonatomic, strong) NSArray<NSTextField*>* styleFields;
 @property(nonatomic, assign) NSInteger styleInputKind; // 0: stroke, 1: fill, 2: width, 3: translation
@@ -63,7 +70,7 @@ struct WindowState {
 @implementation GraphicsWindow
 - (void)sendEvent:(NSEvent*)event {
     // Drawing shortcuts must work even while the tool list has focus.
-    if (!self.attachedSheet && event.type == NSEventTypeKeyDown &&
+    if (!self.attachedSheet && ![self.firstResponder isKindOfClass:NSTextView.class] && event.type == NSEventTypeKeyDown &&
         !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                 NSEventModifierFlagOption))) {
         switch (event.keyCode) {
@@ -121,6 +128,10 @@ struct WindowState {
         const auto point = platform::canvasPointFromClient(
             {int(std::floor(location.x)), int(std::floor(location.y))}, self.state->canvas.width(), self.state->canvas.height());
         if (self.state->callbacks.onCanvasMove) self.state->callbacks.onCanvasMove(point);
+        if(self.state->callbacks.curveState) {
+            const auto c=self.state->callbacks.curveState();
+            if(c.dragging) [NSCursor.closedHandCursor set];else if(c.hoverHandle) [NSCursor.openHandCursor set];else [NSCursor.arrowCursor set];
+        }
         [controller refresh];
     } catch (...) { [controller fail]; }
 }
@@ -142,6 +153,7 @@ struct WindowState {
         const auto point = platform::canvasPointFromClient(
             {int(std::floor(location.x)), int(std::floor(location.y))}, self.state->canvas.width(), self.state->canvas.height());
         if (point && self.state->callbacks.onCanvasRelease) self.state->callbacks.onCanvasRelease(*point);
+        else if(self.state->callbacks.onPointerReleaseOutside) self.state->callbacks.onPointerReleaseOutside();
         [controller refresh];
     } catch (...) { [controller fail]; }
 }
@@ -262,11 +274,13 @@ struct WindowState {
 - (void)closeDocument:(id)sender { (void)sender; [self.window performClose:nil]; }
 - (void)undoDocument:(id)sender {
     (void)sender;
+    if([self.window.firstResponder isKindOfClass:NSTextView.class]) {[self.window.firstResponder.undoManager undo];return;}
     try { if(self.state->callbacks.onUndoEdit) self.state->callbacks.onUndoEdit(); [self refresh]; }
     catch(const std::exception& error) { [self showError:error]; }
 }
 - (void)redoDocument:(id)sender {
     (void)sender;
+    if([self.window.firstResponder isKindOfClass:NSTextView.class]) {[self.window.firstResponder.undoManager redo];return;}
     try { if(self.state->callbacks.onRedoEdit) self.state->callbacks.onRedoEdit(); [self refresh]; }
     catch(const std::exception& error) { [self showError:error]; }
 }
@@ -406,20 +420,61 @@ struct WindowState {
         } catch(const std::exception& error) { [self showError:error]; }
     }];
 }
+- (void)curveAction:(id)sender {
+    try {
+        auto& cb=self.state->callbacks;const auto st=cb.curveState();
+        const NSInteger tag=[sender tag];std::string command;
+        if(tag==1) command="bezier";
+        else if(tag==2) command="bspline";
+        else if(tag==9) command="done";
+        else if(tag==10) command="undo";
+        else if(tag==11) command="cancel";
+        else if(tag==14) command="select";
+        else if(tag==12) {[self.window makeFirstResponder:self.curveDegree];return;}
+        else if(tag==13) {[self.window makeFirstResponder:self.curveX];return;}
+        else if(tag==3||tag==7||tag==8) {
+            std::string value=tag==3?self.curveDegree.stringValue.UTF8String:std::to_string(st.degree+(tag==7?-1:1));
+            command=(st.creating?"degree ":"setdegree "+std::to_string(st.id)+" ")+value;
+        } else if(tag==4) command="setcp "+std::to_string(st.id)+" "+std::to_string(st.point)+" "+self.curveX.stringValue.UTF8String+" "+self.curveY.stringValue.UTF8String;
+        else if(tag==5) command="delcp "+std::to_string(st.id)+" "+std::to_string(st.point);
+        else if(tag==6) command=st.showControls?"controls off":"controls on";
+        if(!command.empty()&&cb.onInput) cb.onInput(command);
+        [self.window makeFirstResponder:self.canvasView];[self refresh];
+    } catch(const std::exception& e) {[self showError:e];}
+}
+- (void)windowDidResignKey:(NSNotification*)notification {
+    (void)notification;
+    if(self.state && self.state->callbacks.onPointerCancel) self.state->callbacks.onPointerCancel();
+    [self refresh];
+}
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
     if(self.window.attachedSheet) return NO;
     const auto state=self.state->callbacks.documentState();
+    if(item.action==@selector(curveAction:)) {
+        const auto c=self.state->callbacks.curveState();
+        if(item.tag==9) return c.canFinish;
+        if(item.tag==10) return c.creating&&c.count>0;
+        if(item.tag==11) return c.creating||c.dragging;
+        if(item.tag==12) return c.visible&&c.spline;
+        if(item.tag==13) return c.id&&c.point>=0;
+        if(item.tag==5) return c.canDelete;
+        if(item.tag==14) return c.id!=0;
+        if(item.tag==6) item.state=c.showControls?NSControlStateValueOn:NSControlStateValueOff;
+        return YES;
+    }
     if(item.action==@selector(translateInput:)) return state.canTransform && bool(self.state->callbacks.onTranslate);
     if(item.action==@selector(translateTo:)) return state.canTransform && bool(self.state->callbacks.onTranslateTo);
     if(state.transformActive && (item.action==@selector(widthPreset:) || item.action==@selector(customWidth:)
         || item.action==@selector(strokePreset:) || item.action==@selector(fillPreset:)
         || item.action==@selector(customColor:) || item.action==@selector(lineStyle:))) return NO;
     if(item.action==@selector(undoDocument:)) {
+        if([self.window.firstResponder isKindOfClass:NSTextView.class]) {item.title=@"撤销文本编辑";return self.window.firstResponder.undoManager.canUndo;}
         item.title=state.canUndo?[@"撤销 " stringByAppendingString:[NSString stringWithUTF8String:state.undoLabel.c_str()]]:@"撤销";
         return state.canUndo;
     }
     if(item.action==@selector(redoDocument:)) {
+        if([self.window.firstResponder isKindOfClass:NSTextView.class]) {item.title=@"重做文本编辑";return self.window.firstResponder.undoManager.canRedo;}
         item.title=state.canRedo?[@"重做 " stringByAppendingString:[NSString stringWithUTF8String:state.redoLabel.c_str()]]:@"重做";
         return state.canRedo;
     }
@@ -452,6 +507,11 @@ struct WindowState {
     [file addItem:NSMenuItem.separatorItem]; add(file,@"关闭",@selector(closeDocument:),@"w");
     NSMenu* edit=submenu(bar,@"编辑");
     add(edit,@"撤销",@selector(undoDocument:),@"z"); add(edit,@"重做",@selector(redoDocument:),@"z",YES);
+    [edit addItem:NSMenuItem.separatorItem];
+    add(edit,@"剪切",@selector(cut:),@"x").target=nil;
+    add(edit,@"拷贝",@selector(copy:),@"c").target=nil;
+    add(edit,@"粘贴",@selector(paste:),@"v").target=nil;
+    add(edit,@"全选",@selector(selectAll:),@"a").target=nil;
     NSMenu* style=submenu(bar,@"样式");
     NSArray<NSString*>* names=@[@"黑色",@"红色",@"绿色",@"蓝色",@"橙色",@"紫色",@"白色"];
     const int colors[]={0x000000,0xDC2828,0x209050,0x2864DC,0xEF8A20,0x9040B0,0xFFFFFF};
@@ -473,6 +533,19 @@ struct WindowState {
     add(translation,@"参考点移至…",@selector(translateTo:),@"");
     add(transforms,@"放缩",nil,@"").enabled=NO;
     add(transforms,@"旋转",nil,@"").enabled=NO;
+    NSMenu* curves=submenu(bar,@"曲线");
+    add(curves,@"新建 Bézier 曲线",@selector(curveAction:),@"").tag=1;
+    add(curves,@"新建 B 样条曲线",@selector(curveAction:),@"").tag=2;
+    [curves addItem:NSMenuItem.separatorItem];
+    add(curves,@"完成当前曲线",@selector(curveAction:),@"").tag=9;
+    add(curves,@"撤回最后一个控制点",@selector(curveAction:),@"").tag=10;
+    add(curves,@"取消当前绘制",@selector(curveAction:),@"").tag=11;
+    [curves addItem:NSMenuItem.separatorItem];
+    add(curves,@"编辑选中曲线的控制点",@selector(curveAction:),@"").tag=14;
+    add(curves,@"设置 B 样条次数…",@selector(curveAction:),@"").tag=12;
+    add(curves,@"设置控制点坐标…",@selector(curveAction:),@"").tag=13;
+    add(curves,@"删除选中控制点",@selector(curveAction:),@"").tag=5;
+    add(curves,@"显示控制折线",@selector(curveAction:),@"").tag=6;
     NSApp.mainMenu=bar;
 }
 
@@ -514,8 +587,10 @@ struct WindowState {
         const int selected = cb.selectedTool();
         for (std::size_t i = 0; i < cb.tools.size(); ++i) {
             if (cb.tools[i].id != selected) continue;
-            if (self.toolList.selectedRow != static_cast<NSInteger>(i))
+            if (self.toolList.selectedRow != static_cast<NSInteger>(i)) {
                 [self.toolList selectRowIndexes:[NSIndexSet indexSetWithIndex:i] byExtendingSelection:NO];
+                [self.toolList scrollRowToVisible:i];
+            }
             self.instructions.stringValue = nativeString(cb.tools[i].label + L"\n\n" + cb.tools[i].instruction);
             break;
         }
@@ -523,6 +598,30 @@ struct WindowState {
     if(cb.instruction) {
         const auto current=cb.instruction();
         if(!current.empty()) self.instructions.stringValue=nativeString(current);
+    }
+    if(cb.curveState) {
+        const auto st=cb.curveState();
+        self.curveInfo.stringValue=st.visible?[NSString stringWithFormat:@"%@ · %d 次 · %d 个点%@",st.spline?@"B 样条":@"Bézier",st.degree,st.count,st.point>=0?[NSString stringWithFormat:@"\n当前 P%d",st.point]:@""]:@"曲线参数\n选择曲线工具或已有曲线";
+        self.curveError.stringValue=[NSString stringWithUTF8String:st.message.c_str()];
+        BOOL editing=[self.window.firstResponder isKindOfClass:NSTextView.class];
+        if(!editing) {
+            self.curveDegree.stringValue=[NSString stringWithFormat:@"%d",st.degree];
+            self.curveX.stringValue=st.point>=0?[NSString stringWithFormat:@"%.12g",st.position.x]:@"";
+            self.curveY.stringValue=st.point>=0?[NSString stringWithFormat:@"%.12g",st.position.y]:@"";
+        }
+        self.curveDegree.enabled=st.visible&&st.spline;
+        self.curveX.enabled=self.curveY.enabled=st.id&&st.point>=0;
+        for(NSButton* b in self.curveButtons) {
+            switch(b.tag) {
+                case 3:case 7:case 8:b.enabled=st.visible&&st.spline;break;
+                case 4:b.enabled=st.id&&st.point>=0;break;
+                case 5:b.enabled=st.canDelete;break;
+                case 9:b.enabled=st.canFinish;break;
+                case 10:b.enabled=st.creating&&st.count>0;break;
+                case 11:b.enabled=st.creating||st.dragging;break;
+                case 6:b.state=st.showControls?NSControlStateValueOn:NSControlStateValueOff;break;
+            }
+        }
     }
     [self.canvasView setNeedsDisplay:YES];
 }
@@ -638,14 +737,14 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         heading.frame = NSMakeRect(16, 16, kSidebarWidth - 28, 28);
         [view addSubview:heading];
         NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:
-            NSMakeRect(12, 52, kSidebarWidth - 24, canvas.height() - 52 - 194)];
+            NSMakeRect(12, 52, kSidebarWidth - 24, 196)];
         scroll.hasVerticalScroller = YES;
         NSTableView* list = [[NSTableView alloc] initWithFrame:scroll.bounds];
         NSTableColumn* column = [[NSTableColumn alloc] initWithIdentifier:@"tool"];
         column.width = kSidebarWidth - 40;
         [list addTableColumn:column];
         list.headerView = nil;
-        list.rowHeight = 42;
+        list.rowHeight = 28;
         list.allowsEmptySelection = NO;
         list.allowsMultipleSelection = NO;
         list.dataSource = controller;
@@ -654,14 +753,34 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         controller.toolList = list;
         scroll.documentView = list;
         [view addSubview:scroll];
-        NSTextField* instructions = [NSTextField wrappingLabelWithString:@""];
-        instructions.frame = NSMakeRect(16, canvas.height() - 174, kSidebarWidth - 32, 112);
-        controller.instructions = instructions;
-        [view addSubview:instructions];
-        NSTextField* hint = [NSTextField wrappingLabelWithString:@"Esc / 画布右键取消\n控制台 m 循环切换"];
-        hint.textColor = NSColor.secondaryLabelColor;
-        hint.frame = NSMakeRect(16, canvas.height() - 52, kSidebarWidth - 28, 44);
-        [view addSubview:hint];
+        const auto label=[&](NSString* text,int x,int y,int w,int h) {
+            NSTextField* field=[NSTextField wrappingLabelWithString:text];field.frame=NSMakeRect(x,y,w,h);
+            field.font=[NSFont systemFontOfSize:12];[view addSubview:field];return field;
+        };
+        const auto field=[&](NSString* placeholder,int x,int y,int w) {
+            NSTextField* f=[[NSTextField alloc] initWithFrame:NSMakeRect(x,y,w,24)];f.placeholderString=placeholder;
+            f.font=[NSFont systemFontOfSize:12];[view addSubview:f];return f;
+        };
+        controller.curveButtons=[NSMutableArray new];
+        const auto button=[&](NSString* text,int tag,int x,int y,int w) {
+            NSButton* b=[NSButton buttonWithTitle:text target:controller action:@selector(curveAction:)];
+            b.tag=tag;b.frame=NSMakeRect(x,y,w,28);b.font=[NSFont systemFontOfSize:12];
+            [view addSubview:b];[controller.curveButtons addObject:b];return b;
+        };
+        controller.curveInfo=label(@"",16,258,208,38);
+        label(@"次数",16,302,34,24);
+        controller.curveDegree=field(@"次数",54,299,50);
+        button(@"−",7,108,297,30);button(@"+",8,138,297,30);button(@"应用",3,172,297,54);
+        label(@"X",16,339,16,22);controller.curveX=field(@"画布 X",34,335,80);
+        label(@"Y",122,339,16,22);controller.curveY=field(@"画布 Y",140,335,84);
+        controller.curveX.nextKeyView=controller.curveY;
+        controller.curveDegree.target=controller;controller.curveDegree.action=@selector(curveAction:);controller.curveDegree.tag=3;
+        for(NSTextField* f in @[controller.curveX,controller.curveY]) {f.target=controller;f.action=@selector(curveAction:);f.tag=4;}
+        button(@"应用坐标",4,12,370,104);button(@"删除控制点",5,120,370,108);
+        auto controls=button(@"显示控制折线",6,16,407,200);[controls setButtonType:NSButtonTypeSwitch];
+        button(@"完成",9,12,443,68);button(@"撤回点",10,82,443,76);button(@"取消",11,160,443,68);
+        controller.curveError=label(@"",16,476,208,32);controller.curveError.textColor=NSColor.systemRedColor;
+        controller.instructions=label(@"",16,515,208,80);
 
         [controller installMenus];
         app.delegate = controller;

@@ -80,56 +80,22 @@ PointD localCentroid(const Geometry& geometry) {
                 weight+=n; x+=n*(static_cast<long double>(s.xBegin)+s.xEnd-1)/2; y+=n*s.y;
             }
             return weight ? PointD{double(x/weight),double(y/weight)} : PointD{double(g.seed.x),double(g.seed.y)};
-        } else if constexpr (std::is_same_v<T,BezierCurve>) {
-            // Arc-length centroid of a 512-segment de Casteljau approximation.
+        } else if constexpr (std::is_same_v<T,BezierCurve> || std::is_same_v<T,BSplineCurve>) {
+            // Arc-length centroid of a 512-segment curve approximation.
             long double weight=0,x=0,y=0; auto previous=g.controlPoints.front();
             for(int step=1;step<=512;++step) {
-                const double t=step/512.0; auto work=g.controlPoints;
-                for(std::size_t n=work.size()-1;n>0;--n)
-                    for(std::size_t i=0;i<n;++i) work[i]={(1-t)*work[i].x+t*work[i+1].x,(1-t)*work[i].y+t*work[i+1].y};
-                const auto p=work.front(); const double length=std::hypot(p.x-previous.x,p.y-previous.y);
+                const double t=step/512.0;
+                PointD p;
+                if constexpr(std::is_same_v<T,BSplineCurve>) p=curve_detail::deBoor(g,t);
+                else p=evaluateBezier(g.controlPoints,t);
+                const double length=std::hypot(p.x-previous.x,p.y-previous.y);
                 weight+=length; x+=length*(p.x+previous.x)/2; y+=length*(p.y+previous.y)/2; previous=p;
             }
             return weight ? PointD{double(x/weight),double(y/weight)} : previous;
         } else throw std::invalid_argument("裁剪参考框不参与变换");
     },geometry);
 }
-// Subdivide in floating point with de Casteljau. Flatness bounds the distance
-// to the chord; distance to the segment also catches collinear overshoots.
-std::vector<Point> bezierPixels(const BezierCurve& curve) {
-    if (curve.controlPoints.size() < 2 || curve.controlPoints.size() > 128)
-        throw std::invalid_argument("Bezier 控制点数量须为 2..128");
-    for (auto p : curve.controlPoints) (void)pixel(p);
-    std::vector<Point> points;
-    std::size_t nodes = 0;
-    const auto visit = [&](const auto& self, const std::vector<PointD>& controls, int depth) -> void {
-        if (++nodes > 65536) throw std::length_error("Bezier subdivision limit");
-        const auto a = controls.front(), b = controls.back();
-        const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx*dx + dy*dy;
-        bool flat = true;
-        for (auto p : controls) {
-            const double t = len2 == 0 ? 0 : std::clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/len2, 0.0, 1.0);
-            if (std::hypot(p.x-a.x-t*dx, p.y-a.y-t*dy) > 0.25) { flat = false; break; }
-        }
-        if (flat) {
-            auto edge = rasterizeLine(pixel(a), pixel(b));
-            if (points.size() + edge.size() > 100000) throw std::length_error("Bezier pixel limit");
-            for (auto p : edge) if (points.empty() || p.x != points.back().x || p.y != points.back().y) points.push_back(p);
-            return;
-        }
-        if (depth == 20) throw std::length_error("Bezier subdivision depth limit");
-        auto work = controls;
-        std::vector<PointD> left{work.front()}, right{work.back()};
-        for (std::size_t n = work.size()-1; n > 0; --n) {
-            for (std::size_t i=0; i<n; ++i) work[i] = {0.5*work[i].x+0.5*work[i+1].x, 0.5*work[i].y+0.5*work[i+1].y};
-            left.push_back(work.front()); right.push_back(work[n-1]);
-        }
-        std::reverse(right.begin(), right.end());
-        self(self, left, depth+1); self(self, right, depth+1);
-    };
-    visit(visit, curve.controlPoints, 0);
-    return points;
-}
+
 }
 Scene::Scene(int width, int height) : width_(width), height_(height) {
     if (width <= 0 || height <= 0) throw std::invalid_argument("Invalid scene dimensions");
@@ -213,7 +179,8 @@ Scene::Raster Scene::rasterize(const Geometry& geometry) const {
             const bool closed = shape.vertices.size() > 2;
             stroke(closed ? rasterizePolygonPath(shape.vertices)
                           : rasterizeLine(shape.vertices.front(), shape.vertices.back()), shape.stroke, closed);
-        } else if constexpr (std::is_same_v<T, BezierCurve>) stroke(bezierPixels(shape), shape.stroke);
+        } else if constexpr (std::is_same_v<T, BezierCurve>) stroke(rasterizeBezier(shape), shape.stroke);
+        else if constexpr (std::is_same_v<T, BSplineCurve>) stroke(rasterizeBSpline(shape), shape.stroke);
     }, geometry);
     return result;
 }
@@ -240,7 +207,7 @@ Scene::Raster Scene::rasterize(const Geometry& geometry, const Affine2D& transfo
         } else if constexpr (std::is_same_v<T,ArcSegment>) g.center=shifted(g.center);
         else if constexpr (std::is_same_v<T,Polygon> || std::is_same_v<T,ClipWindow>)
             for(auto& p:g.vertices) p=shifted(p);
-        else if constexpr (std::is_same_v<T,BezierCurve>)
+        else if constexpr (std::is_same_v<T,BezierCurve> || std::is_same_v<T,BSplineCurve>)
             for(auto& p:g.controlPoints) p=transform.apply(p);
     },displayed);
     return rasterize(displayed);
@@ -306,7 +273,12 @@ void Scene::replaceBatch(std::vector<std::pair<ObjectId, Geometry>> replacements
         objects_[indices[i]].geometry = std::move(replacements[i].second);
         rasters_[indices[i]] = std::move(prepared[i]);
     }
-    if (!replacements.empty()) { clearClipping(); ++revision_; }
+    if (!replacements.empty()) {
+        clipped_.erase(std::remove_if(clipped_.begin(),clipped_.end(),[&](const auto& c) {
+            return std::any_of(replacements.begin(),replacements.end(),[&](const auto& r){return r.first==c.id;});
+        }),clipped_.end());
+        ++revision_;
+    }
 }
 bool Scene::erase(ObjectId id) {
     for (std::size_t i=0; i<objects_.size(); ++i) if (objects_[i].id == id) {
@@ -421,7 +393,7 @@ void Scene::drawSelection(Canvas& overlay) const {
     }
 }
 const char* Scene::typeName(const Geometry& geometry) {
-    static const char* names[]{"直线","圆心角圆弧","两点圆弧","三点圆弧","多边形","区域填充","裁剪参考框","Bezier曲线"};
+    static const char* names[]{"直线","圆心角圆弧","两点圆弧","三点圆弧","多边形","区域填充","裁剪参考框","Bezier曲线","B样条曲线"};
     return names[geometry.index()];
 }
 } // namespace graphics
