@@ -159,8 +159,8 @@ public:
         if(creating) {
             controls=draft;auto tentative=draft;
             if(hover_&&!dragging_&&!draft.empty()&&tentative.size()<128) {
-                bool near=false;for(auto p:draft) near|=std::hypot(p.x-hover_->x,p.y-hover_->y)<=8;
-                if(!near) tentative.push_back({double(hover_->x),double(hover_->y)});
+                bool nearby=false;for(auto p:draft) nearby|=std::hypot(p.x-hover_->x,p.y-hover_->y)<=8;
+                if(!nearby) tentative.push_back({double(hover_->x),double(hover_->y)});
             }
             if(tentative.size()>=std::size_t(spline?degree+1:2)) {
                 try {auto temp=document_.scene();temp.add(draftGeometry(tentative));graphics::Canvas boundary(canvas.width(),canvas.height());temp.render(canvas,boundary);}
