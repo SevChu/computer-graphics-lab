@@ -2,8 +2,8 @@
 
 准备日期：2026-10-20。
 
-- 提交分支：`intergration/lab4`（已上传 GitHub）。
-- 建议 PR 目标分支：`intergration/lab3`。
+- 提交分支：`integration/lab4`（已上传 GitHub）。
+- 建议 PR 目标分支：`integration/lab3`。
 - 实验三远端基线：`c927e91ce6428602ea7afd3bac07a633678f3044`。
 - 实验四及融合代码提交：`9d9a9a1`、`9bd8c7d`。上传前本地编号分别为 `42d18ca`、`804fb97`。
 - 建议标题：**实现实验四曲线绘制与控制点编辑，融合实验三并补齐轮廓拼接**。
@@ -36,9 +36,9 @@
 该分支已通过已授权的 GitHub 连接上传，尚未创建 PR。因命令行 Git 缺少登录凭据，上传时重建了三次提交；每次提交的文件树均与原提交 SHA 完全一致，合并父链保留。原本地历史保存在 `refs/backup/lab4-before-github-upload`。后续配置好命令行凭据后可使用：
 
 ```sh
-git push -u origin intergration/lab4
+git push -u origin integration/lab4
 ```
 
-随后以 `intergration/lab3` 为 base、`intergration/lab4` 为 head 创建 PR，并使用上面的标题和正文。命令行 Git 需有有效 GitHub 登录凭据。
+随后以 `integration/lab3` 为 base、`integration/lab4` 为 head 创建 PR，并使用上面的标题和正文。命令行 Git 需有有效 GitHub 登录凭据。
 
 `Reference/项目简要说明.md` 是原有未跟踪文件，不纳入此次提交。`build/` 为忽略目录；测试可执行文件、临时测试应用及 Xcode 构建缓存可重新生成，源代码和测试源码应保留。清理后保留 `build/graphics_lab` 供继续验收，重新执行测试会再次生成相应构建产物。

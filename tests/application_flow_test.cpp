@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 10, "sidebar must expose original tools and two curve tools");
+    expect(cb.tools.size() == 11, "sidebar must expose original tools, curve tools and the Lab 5 3D viewer");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -571,6 +571,29 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onUndoEdit();cb.onInput("join 1 200 100 2 300 300");
     expect(canvas.pixels()==afterJoin,"console and mouse join produce same geometry");
     cb.onInput("join");cb.onToolSelected(lineId);expect(!cb.documentState().transformActive,"changing tool cancels join");
+    cb.onNewDocument();
+    expect(cb.onInput("model examples/models/cube.obj"),"model command must keep application running");
+    expect(cb.modelState().active&&cb.modelState().hasModel,"model command enters the 3D viewer");
+    expect(cb.displayCanvas().pixels()!=canvas.pixels(),"3D view has its own presentation buffer");
+    const auto beforeOrbit=cb.displayCanvas().pixels();
+    cb.onCanvasClick({400,300});cb.onCanvasMove(graphics::Point{460,340});cb.onCanvasRelease({460,340});
+    expect(cb.displayCanvas().pixels()!=beforeOrbit,"mouse drag orbits the camera");
+    const auto beforeZoom=cb.displayCanvas().pixels();
+    cb.onWheel(120);expect(cb.displayCanvas().pixels()!=beforeZoom,"wheel zooms the camera");
+    cb.onInput("shading lambert");expect(cb.modelState().shading==0,"Lambert switch");
+    cb.onInput("shading phong");expect(cb.modelState().shading==1,"Phong switch");
+    cb.onInput("light 0 1 0");cb.onInput("camera 0 30 3");cb.onInput("material 200 220 255 80");
+    expect(cb.onInput("render"),"render command keeps running");
+    cb.onInput("2d");
+    expect(!cb.modelState().active,"2d command exits the viewer");
+    expect(cb.displayCanvas().pixels()==canvas.pixels(),"2D canvas is restored on exit");
+    cb.onToolSelected(cb.tools.back().id);
+    expect(cb.modelState().active,"sidebar 3D tool enters the viewer");
+    cb.onShading(0);expect(cb.modelState().shading==0,"menu Lambert callback");
+    cb.onShading(1);expect(cb.modelState().shading==1,"menu Phong callback");
+    cb.onResetView();
+    cb.onToolSelected(lineId);
+    expect(!cb.modelState().active,"selecting a 2D tool leaves the viewer");
     std::cout << "Application callback integration passed.\n";
 }
 } // namespace platform

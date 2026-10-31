@@ -62,6 +62,7 @@ if ($Test) {
         'arc_by_endpoints_test'  = @('src\arc_by_endpoints.cpp')
         'scanline_fill_test' = @('src\scanline_fill.cpp', 'src\canvas.cpp')
         'clip_line_test'         = @('src\clip_line.cpp')
+        'lighting3d_test'        = @('src\canvas.cpp')
     }
     foreach ($taskTestName in $taskTestSources.Keys) {
         $taskSources = @((Join-Path $PSScriptRoot "tests\$taskTestName.cpp"))

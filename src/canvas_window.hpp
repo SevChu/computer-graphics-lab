@@ -41,6 +41,14 @@ struct DocumentMenuState {
     bool canTransform = false, transformActive = false, canJoin = false;
 };
 
+struct ModelViewState {
+    bool active = false;
+    bool hasModel = false;
+    int shading = 1; // 0 = Lambert, 1 = Phong.
+    std::size_t triangles = 0;
+    std::wstring modelName;
+};
+
 // The window reports input; the application decides what that input means.
 // All callbacks execute on the window thread.
 struct WindowCallbacks {
@@ -54,6 +62,12 @@ struct WindowCallbacks {
     std::function<void(int)> onStrokeWidth;
     std::function<void(graphics::LineStyle)> onLineStyle;
     std::function<void()> onJoin;
+    // Lab 5 model viewer. The window owns the file dialog and reports the path.
+    std::function<ModelViewState()> modelState;
+    std::function<void(const std::string&)> onOpenModel;
+    std::function<void(int)> onShading;
+    std::function<void()> onResetView, onExit3D;
+    std::function<void(int)> onWheel;
     std::function<void(double, double)> onTranslate;
     std::function<void(graphics::ReferencePointMode)> onTranslateTo;
     // Scaling about a reference point: Centroid applies immediately, Custom

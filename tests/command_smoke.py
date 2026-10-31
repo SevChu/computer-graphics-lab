@@ -195,3 +195,29 @@ assert "拼接完成" in combined and combined.count("拼接失败：") == 2, co
 assert "放缩失败：" in combined and "旋转失败：" in combined, combined
 assert "#1 Bezier曲线" in combined and "#2 B样条曲线" in combined, combined
 print("Lab 3+4 command integration passed: affine curve edits, contour joining, one-step undo/redo and invalid inputs.")
+
+lab5 = run("\n".join([
+    "model examples/models/cube.obj", "render", "modelinfo",
+    "shading lambert", "material 200 210 240 64", "light 0 1 0",
+    "camera 20 30 3.5", "render", "saveppm build/command_lab5.ppm",
+    "2d", "q", "",
+]))
+for expected in ["已加载模型", "三角形", "光照模型已设置为 Lambert",
+                 "材质颜色已设置为 (200, 210, 240)", "光源方向已设置",
+                 "相机已更新", "已保存 PPM", "已返回二维视图"]:
+    assert expected in lab5, lab5
+assert "三维操作失败" not in lab5, lab5
+bad_lab5 = run("\n".join([
+    "model examples/models/missing.obj", "shading flat", "light 0 0 0",
+    "camera 0 0 0", "saveppm build/never.ppm", "q", "",
+]))
+assert "模型导入失败" in bad_lab5, bad_lab5
+assert "着色模型只能是" in bad_lab5 and "光源方向不能为零" in bad_lab5, bad_lab5
+print("Lab 5 command integration passed: model import, shading, light, camera, PPM export and invalid input.")
+
+auto_normals = run("\n".join([
+    "model examples/models/pyramid.obj", "render", "modelinfo", "q", "",
+]))
+assert "法线自动计算" in auto_normals, auto_normals
+assert "已渲染 6 个三角形" in auto_normals, auto_normals
+print("Lab 5 generated normals passed: OBJ without vn renders with computed normals.")

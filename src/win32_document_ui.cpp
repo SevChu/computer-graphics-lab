@@ -441,6 +441,24 @@ std::optional<std::string> Win32DocumentUi::chooseFile(bool saving) {
     if (error) throw std::runtime_error("文件弹窗失败，错误码：" + std::to_string(error));
     return std::nullopt;
 }
+std::optional<std::string> Win32DocumentUi::chooseModelFile() {
+    Interaction interaction(*this);
+    std::vector<wchar_t> path(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner_;
+    dialog.lpstrFilter = L"OBJ 三维模型 (*.obj)\0*.obj\0所有文件 (*.*)\0*.*\0\0";
+    dialog.nFilterIndex = 1;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrDefExt = L"obj";
+    dialog.lpstrTitle = L"导入三维模型";
+    dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
+    if (GetOpenFileNameW(&dialog)) return utf8(path.data());
+    const auto error = CommDlgExtendedError();
+    if (error) throw std::runtime_error("模型文件弹窗失败，错误码：" + std::to_string(error));
+    return std::nullopt;
+}
 bool Win32DocumentUi::save(bool saveAs) {
     if (!callbacks_.onSaveDocument || !callbacks_.documentState) return false;
     std::string path = callbacks_.documentState().path;

@@ -4,6 +4,7 @@
 # Compiler outputs and local editor state
 *.o
 *.obj
+!examples/models/*.obj
 *.exe
 *.dll
 *.pdb

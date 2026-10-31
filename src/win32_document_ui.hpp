@@ -21,6 +21,7 @@ public:
     bool translate(MSG& message);
     bool requestClose();
     bool busy() const { return busy_; }
+    std::optional<std::string> chooseModelFile();
     void refreshMenus();
     std::wstring title(const std::wstring& toolTitle) const;
 

@@ -23,6 +23,11 @@ constexpr wchar_t kWindowClass[] = L"GraphicsLabPixelCanvas";
 constexpr int kToolListId = 100;
 constexpr int kPanelPadding = 12;
 constexpr int kToolListTop = 52;
+constexpr UINT kModelImport = 3001;
+constexpr UINT kModelLambert = 3002;
+constexpr UINT kModelPhong = 3003;
+constexpr UINT kModelReset = 3004;
+constexpr UINT kModelExit = 3005;
 
 struct Lock {
     explicit Lock(SRWLOCK& value) : value_(value) { AcquireSRWLockExclusive(&value_); }
@@ -43,6 +48,7 @@ struct WindowState {
     HWND curveInfo=nullptr,curveError=nullptr,curveDegree=nullptr,curveX=nullptr,curveY=nullptr;
     std::vector<std::pair<int,HWND>> curveButtons;
     HMENU curveMenu=nullptr;
+    HMENU modelMenu=nullptr;
     HFONT font = nullptr;
     std::unique_ptr<Win32DocumentUi> documentUi;
     std::atomic<bool> stopping{false};
@@ -121,8 +127,7 @@ bool curveEnabled(const interaction::CurvePanelState& s,int tag) {
         default:return true;
     }
 }
-void curveAction(WindowState& state,int tag) {
-    const auto st=state.callbacks.curveState();std::string command;
+void curveAction(WindowState& state,int tag) {    const auto st=state.callbacks.curveState();std::string command;
     const auto field=[](HWND h) {
         wchar_t value[128]{};GetWindowTextW(h,value,128);
         std::string result;for(auto c:std::wstring(value)) result+=c<128?char(c):'?';return result;
@@ -142,6 +147,11 @@ void curveAction(WindowState& state,int tag) {
     else if(tag==6) command=st.showControls?"controls off":"controls on";
     if(!command.empty()) state.callbacks.onInput(command);
     SetFocus(state.window);
+}
+BOOL CALLBACK showCurveControls(HWND child, LPARAM show) {
+    if (GetDlgCtrlID(child) != kToolListId)
+        ShowWindow(child, show ? SW_SHOW : SW_HIDE);
+    return TRUE;
 }
 void refreshWindow(WindowState& state) {
     // Accelerator dispatch also respects disabled menu items: update after each
@@ -176,6 +186,23 @@ void refreshWindow(WindowState& state) {
         }
         for(int tag=1;tag<=14;++tag) EnableMenuItem(state.curveMenu,2000+tag,MF_BYCOMMAND|(curveEnabled(st,tag)?MF_ENABLED:MF_GRAYED));
         CheckMenuItem(state.curveMenu,2006,MF_BYCOMMAND|(st.showControls?MF_CHECKED:MF_UNCHECKED));
+    }
+    if(state.callbacks.modelState && state.modelMenu) {
+        const auto model=state.callbacks.modelState();
+        CheckMenuRadioItem(state.modelMenu,kModelLambert,kModelPhong,
+            model.shading==0?kModelLambert:kModelPhong,MF_BYCOMMAND);
+        EnableMenuItem(state.modelMenu,kModelLambert,
+            MF_BYCOMMAND|(model.hasModel?MF_ENABLED:MF_GRAYED));
+        EnableMenuItem(state.modelMenu,kModelPhong,
+            MF_BYCOMMAND|(model.hasModel?MF_ENABLED:MF_GRAYED));
+        EnableMenuItem(state.modelMenu,kModelReset,
+            MF_BYCOMMAND|(model.active&&model.hasModel?MF_ENABLED:MF_GRAYED));
+        EnableMenuItem(state.modelMenu,kModelExit,
+            MF_BYCOMMAND|(model.active?MF_ENABLED:MF_GRAYED));
+    }
+    if(state.callbacks.modelState) {
+        const auto model=state.callbacks.modelState();
+        EnumChildWindows(state.window,showCurveControls,model.active?0:1);
     }
     InvalidateRect(state.window, nullptr, FALSE);
 }
@@ -286,6 +313,38 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 if(curveEnabled(state->callbacks.curveState(),LOWORD(wParam)-2000)) curveAction(*state,LOWORD(wParam)-2000);
                 refreshWindow(*state);return 0;
             }
+            if(lParam==0 && LOWORD(wParam)>=kModelImport && LOWORD(wParam)<=kModelExit) {
+                try {
+                    switch(LOWORD(wParam)) {
+                    case kModelImport:
+                        if(state->documentUi && state->callbacks.onOpenModel) {
+                            const auto path=state->documentUi->chooseModelFile();
+                            if(path) state->callbacks.onOpenModel(*path);
+                        }
+                        SetFocus(window);
+                        break;
+                    case kModelLambert:
+                        if(state->callbacks.onShading) state->callbacks.onShading(0);
+                        break;
+                    case kModelPhong:
+                        if(state->callbacks.onShading) state->callbacks.onShading(1);
+                        break;
+                    case kModelReset:
+                        if(state->callbacks.onResetView) state->callbacks.onResetView();
+                        break;
+                    case kModelExit:
+                        if(state->callbacks.onExit3D) state->callbacks.onExit3D();
+                        break;
+                    default: break;
+                    }
+                } catch(const std::exception& error) {
+                    MessageBoxW(window,wide(error.what()).c_str(),L"实验五",MB_OK|MB_ICONERROR);
+                } catch(...) {
+                    MessageBoxW(window,L"模型操作失败。",L"实验五",MB_OK|MB_ICONERROR);
+                }
+                if(IsWindow(window)) refreshWindow(*state);
+                return 0;
+            }
             if (lParam == 0 && state->documentUi && state->documentUi->handleCommand(LOWORD(wParam))) {
                 if (IsWindow(window)) refreshWindow(*state);
                 return 0;
@@ -344,6 +403,17 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             DestroyWindow(window);
         }
         return 0;
+    case WM_MOUSEWHEEL:
+        try {
+            POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(window, &point);
+            const auto canvasPoint = canvasPointFromClient({point.x, point.y},
+                state->canvas.width(), state->canvas.height());
+            if (canvasPoint && state->callbacks.onWheel)
+                state->callbacks.onWheel(static_cast<int>(GET_WHEEL_DELTA_WPARAM(wParam)));
+            refreshWindow(*state);
+        } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         const HDC dc = BeginPaint(window, &paint);
@@ -369,7 +439,24 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         if(state->callbacks.instruction) {
             const auto current=state->callbacks.instruction(); if(!current.empty()) instruction=current;
         }
-        RECT help{16, 515, kSidebarWidth - 16, 598};
+        bool modelActive=false;
+        if(state->callbacks.modelState) {
+            const auto model=state->callbacks.modelState();
+            modelActive=model.active;
+            if(modelActive) {
+                std::wstring info=L"实验五：三维光照\n\n";
+                if(model.hasModel) {
+                    info+=model.modelName+L"\n";
+                    info+=std::to_wstring(model.triangles)+L" 三角形\n";
+                    info+=model.shading==0?L"Lambert 光照":L"Phong 光照";
+                } else {
+                    info+=L"未加载模型\n\n通过 实验五 → 导入模型…";
+                }
+                RECT modelInfo{16, 252, kSidebarWidth - 16, 372};
+                DrawTextW(dc, info.c_str(), -1, &modelInfo, DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+            }
+        }
+        RECT help{16, modelActive ? 384 : 515, kSidebarWidth - 16, 598};
         DrawTextW(dc, instruction.c_str(), -1, &help, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         SelectObject(dc, oldFont);
 
@@ -489,6 +576,15 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         for(auto entry:std::vector<std::pair<int,const wchar_t*>>{{1,L"新建 Bézier 曲线"},{2,L"新建 B 样条曲线"},{9,L"完成当前曲线"},{10,L"撤回最后一个控制点"},{11,L"取消当前绘制"},{14,L"编辑选中曲线的控制点"},{12,L"设置 B 样条次数…"},{13,L"设置控制点坐标…"},{5,L"删除选中控制点"},{6,L"显示控制折线"}})
             AppendMenuW(state.curveMenu,MF_STRING,2000+entry.first,entry.second);
         AppendMenuW(GetMenu(state.window),MF_POPUP,reinterpret_cast<UINT_PTR>(state.curveMenu),L"曲线");DrawMenuBar(state.window);
+        state.modelMenu=CreatePopupMenu();
+        AppendMenuW(state.modelMenu,MF_STRING,kModelImport,L"导入 OBJ 模型…");
+        AppendMenuW(state.modelMenu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(state.modelMenu,MF_STRING,kModelLambert,L"Lambert 光照");
+        AppendMenuW(state.modelMenu,MF_STRING,kModelPhong,L"Phong 光照");
+        AppendMenuW(state.modelMenu,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(state.modelMenu,MF_STRING,kModelReset,L"重置视角");
+        AppendMenuW(state.modelMenu,MF_STRING,kModelExit,L"返回二维视图");
+        AppendMenuW(GetMenu(state.window),MF_POPUP,reinterpret_cast<UINT_PTR>(state.modelMenu),L"实验五");DrawMenuBar(state.window);
         refreshWindow(state);
     } catch (...) {
         DestroyWindow(state.window);

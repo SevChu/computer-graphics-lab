@@ -76,7 +76,7 @@ unselect
 
 - 实验三：使用 `SceneObject::transform` 保存浮点仿射矩阵；`Scene::transformBatch` 批量变换，界面通过 `Document::transformObjects` 提交一步历史。平移、放缩、旋转和轮廓点拼接已接入；多选使用等权重心，支持任意参考点。圆弧要求保持圆形的等比放缩加旋转，独立区域填充使用逆映射重采样。`replaceBatch` 保留矩阵并修改局部几何，`nearestContour` 只命中显示轮廓，排除填色内部和裁剪参考框。详见[实验三说明](lab3-translation.md)。
 - 实验四：创建 `BezierCurve`，通过 `add` 加入场景。编辑控制点时复制几何、修改 `controlPoints`，用 `replace` 提交，再重绘。鼠标控制点命中与拖动可独立接入窗口回调。
-- 文件保存/加载及撤销/重做已通过 `graphics::Document` 接入，见[文档格式与历史机制](document-format.md)。后续几何编辑完成后调用 `Document::commit` 记录一步；鼠标拖动中的临时预览不要提交。实验五的三维数据模型仍须单独扩展。
+- 文件保存/加载及撤销/重做已通过 `graphics::Document` 接入，见[文档格式与历史机制](document-format.md)。后续几何编辑完成后调用 `Document::commit` 记录一步；鼠标拖动中的临时预览不要提交。实验五采用独立三维查看模式（OBJ + 软件光栅化），不扩展 `Scene` 的二维几何变体，见[实验五光照说明](lab5-lighting.md)。
 
 ## 验证
 

@@ -1,0 +1,11 @@
+# Square pyramid without vn: the loader computes area-weighted vertex normals.
+v -0.8 -0.6 0.8
+v 0.8 -0.6 0.8
+v 0.8 -0.6 -0.8
+v -0.8 -0.6 -0.8
+v 0 0.9 0
+f 1 2 5
+f 2 3 5
+f 3 4 5
+f 4 1 5
+f 1 4 3 2

@@ -16,6 +16,11 @@
 #include "interaction/polygon_tool.hpp"
 #include "interaction/curve_editor.hpp"
 #include "interaction/join_tool.hpp"
+#include "graphics3d/camera3d.hpp"
+#include "graphics3d/lighting3d.hpp"
+#include "graphics3d/mesh3d.hpp"
+#include "graphics3d/obj_loader.hpp"
+#include "graphics3d/render3d.hpp"
 #include "console_encoding.hpp"
 #include "canvas_window.hpp"
 #include "graphics/scanline_fill.hpp"
@@ -23,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -36,7 +43,7 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-enum class DrawMode { Line, Arc, Arc3, Polygon, Fill, ClipRect, ClipConvex, Select, Bezier, BSpline };
+enum class DrawMode { Line, Arc, Arc3, Polygon, Fill, ClipRect, ClipConvex, Select, Bezier, BSpline, Model3D };
 
 bool parsePolygon(const std::string& input, graphics::Polygon& polygon) {
     std::istringstream stream(input);
@@ -198,6 +205,37 @@ int main() {
     };
     graphics::Canvas canvas(800, 600);
     graphics::Canvas fillBoundary(800, 600);
+    graphics::Canvas canvas3d(800, 600);
+    graphics3d::Mesh model3d;
+    graphics3d::OrbitCamera camera3d;
+    graphics3d::Material material3d;
+    graphics3d::DirectionalLight light3d;
+    graphics3d::RenderOptions renderOptions3d;
+    graphics3d::RenderStats3D renderStats3d;
+    bool view3d = false;
+    bool has3dModel = false;
+    bool orbiting3d = false;
+    std::optional<graphics::Point> orbitPoint;
+    std::string modelPath;
+    const auto render3d = [&] {
+        if (!has3dModel) {
+            canvas3d.clear(renderOptions3d.background);
+            renderStats3d = {};
+            return;
+        }
+        try {
+            renderStats3d = graphics3d::renderMesh(model3d, camera3d, material3d, light3d,
+                                                   canvas3d, renderOptions3d);
+        } catch (const std::exception& error) {
+            canvas3d.clear(renderOptions3d.background);
+            renderStats3d = {};
+            std::cout << "三维渲染失败：" << error.what() << '\n';
+        }
+    };
+    const auto modelTitle = [&]() -> std::wstring {
+        if (modelPath.empty()) return L"未加载模型";
+        return std::filesystem::u8path(modelPath).filename().wstring();
+    };
     const auto redraw = [&] { scene.render(canvas, fillBoundary); };
     std::optional<graphics::Canvas> draftPreview;
     interaction::LineTool lineTool;
@@ -229,6 +267,7 @@ int main() {
     DrawMode mode = DrawMode::Line;
 
     std::cout << "曲线：bezier / bspline；point x y，degree n，done / undo / cancel；直接创建 bezier 坐标对... / bspline 次数 坐标对...；curveinfo ID，setcp ID 编号 x y，delcp ID 编号，setdegree ID 次数，controls on|off。\n";
+    std::cout << "三维光照（实验五）：model <OBJ 路径>；shading lambert|phong；light x y z；camera reset 或 camera yaw pitch distance；material r g b [高光指数]；render；saveppm <路径>；2d/back 返回二维。\n";
     std::cout << "场景命令：objects 查看对象，select / select ID... 选择，unselect 取消选择，redraw 重绘，restore 恢复原图。\n";
     std::cout << "平移：顶部 变换 → 平移；translate dx dy 输入位移，translate-to 使用重心，translate-to custom 自定义参考点。\n";
     std::cout << "放缩：顶部 变换 → 放缩；scale sx sy 以重心放缩，scale sx sy x y 以任意参考点放缩。\n";
@@ -421,6 +460,176 @@ int main() {
                 preview.setPixel({point.x + dx, point.y + dy}, {50, 110, 220});
         }
         draftPreview = std::move(preview);
+    };
+
+    const auto trimText = [](std::string text) {
+        const auto begin = text.find_first_not_of(" \t\r\n");
+        if (begin == std::string::npos) return std::string{};
+        const auto end = text.find_last_not_of(" \t\r\n");
+        return text.substr(begin, end - begin + 1);
+    };
+    const auto enter3d = [&] {
+        view3d = true;
+        cancelTools();
+        render3d();
+        std::cout << "已进入三维光照视图；左键拖动旋转，滚轮缩放，Esc 返回二维。\n";
+    };
+    const auto exit3d = [&] {
+        if (!view3d) return;
+        view3d = false;
+        orbiting3d = false;
+        orbitPoint.reset();
+        refreshPreview();
+        std::cout << "已返回二维视图。\n";
+    };
+    const auto openModel = [&](const std::string& path) {
+        try {
+            auto loaded = graphics3d::loadObjFile(path);
+            model3d = std::move(loaded);
+            has3dModel = true;
+            modelPath = path;
+            camera3d.frame(model3d.center(), model3d.radius());
+            view3d = true;
+            orbiting3d = false;
+            orbitPoint.reset();
+            cancelTools();
+            render3d();
+            std::cout << "已加载模型 " << path << "：" << model3d.vertexCount()
+                      << " 顶点，" << model3d.triangleCount() << " 三角形，法线"
+                      << (model3d.normalsProvided ? "来自 OBJ" : "自动计算") << "。\n";
+        } catch (const std::exception& error) {
+            std::cout << "模型导入失败：" << error.what() << '\n';
+        }
+    };
+    const auto writePpm = [&](const std::string& path) {
+        std::ofstream output(std::filesystem::u8path(path), std::ios::binary);
+        if (!output) throw std::runtime_error("无法写入 PPM：" + path);
+        output << "P6\n" << canvas3d.width() << " " << canvas3d.height() << "\n255\n";
+        for (auto pixel : canvas3d.pixels()) {
+            const char rgb[3] = {static_cast<char>((pixel >> 16) & 255),
+                                 static_cast<char>((pixel >> 8) & 255),
+                                 static_cast<char>(pixel & 255)};
+            output.write(rgb, 3);
+        }
+        if (!output) throw std::runtime_error("写入 PPM 失败：" + path);
+    };
+    const auto modelCommand = [&](const std::string& input) -> bool {
+        std::istringstream stream(input);
+        std::string command;
+        if (!(stream >> command)) return false;
+        if (command != "model" && command != "shading" && command != "light"
+            && command != "camera" && command != "material" && command != "render"
+            && command != "saveppm" && command != "view3d" && command != "3d"
+            && command != "2d" && command != "back" && command != "modelinfo")
+            return false;
+        try {
+            if (command == "model") {
+                std::string path = trimText(input.size() > 5 ? input.substr(5) : std::string{});
+                if (path.size() >= 2 && ((path.front() == '"' && path.back() == '"')
+                    || (path.front() == '\'' && path.back() == '\'')))
+                    path = path.substr(1, path.size() - 2);
+                if (path.empty()) throw std::invalid_argument("用法：model <OBJ 路径>");
+                openModel(path);
+            } else if (command == "shading") {
+                std::string value, extra;
+                if (!(stream >> value) || (stream >> extra))
+                    throw std::invalid_argument("用法：shading lambert|phong");
+                if (value == "lambert") renderOptions3d.shading = graphics3d::ShadingModel::Lambert;
+                else if (value == "phong") renderOptions3d.shading = graphics3d::ShadingModel::Phong;
+                else throw std::invalid_argument("着色模型只能是 lambert 或 phong");
+                if (has3dModel) render3d();
+                std::cout << "光照模型已设置为 "
+                          << (renderOptions3d.shading == graphics3d::ShadingModel::Lambert ? "Lambert" : "Phong")
+                          << "。\n";
+            } else if (command == "light") {
+                graphics3d::Vec3 direction;
+                std::string extra;
+                if (!(stream >> direction.x >> direction.y >> direction.z) || (stream >> extra))
+                    throw std::invalid_argument("用法：light x y z（表面指向光源的方向）");
+                if (!(graphics3d::length(direction) > 1e-12))
+                    throw std::invalid_argument("光源方向不能为零");
+                light3d.towardLight = graphics3d::normalize(direction);
+                if (has3dModel) render3d();
+                std::cout << "光源方向已设置为 (" << light3d.towardLight.x << ", "
+                          << light3d.towardLight.y << ", " << light3d.towardLight.z << ")。\n";
+            } else if (command == "camera") {
+                std::string mode;
+                if (!(stream >> mode)) throw std::invalid_argument("用法：camera reset 或 camera yaw pitch distance");
+                if (mode == "reset") {
+                    if (has3dModel) camera3d.frame(model3d.center(), model3d.radius());
+                    if (has3dModel) render3d();
+                    std::cout << "视角已重置。\n";
+                } else {
+                    double yaw = 0, pitch = 0, distance = 0;
+                    std::istringstream first(mode);
+                    if (!(first >> yaw) || !(first >> std::ws).eof()
+                        || !(stream >> pitch >> distance))
+                        throw std::invalid_argument("用法：camera yaw pitch distance（角度制）");
+                    if (!(distance > 0) || !std::isfinite(distance))
+                        throw std::invalid_argument("相机距离必须为正数");
+                    camera3d.yaw = yaw * kPi / 180.0;
+                    camera3d.pitch = std::max(-1.45, std::min(1.45, pitch * kPi / 180.0));
+                    camera3d.distance = distance;
+                    if (has3dModel) render3d();
+                    std::cout << "相机已更新：yaw " << yaw << "°，pitch " << pitch
+                              << "°，距离 " << distance << "。\n";
+                }
+            } else if (command == "material") {
+                int red = 0, green = 0, blue = 0;
+                double shininess = material3d.shininess;
+                if (!(stream >> red >> green >> blue) || red < 0 || red > 255
+                    || green < 0 || green > 255 || blue < 0 || blue > 255)
+                    throw std::invalid_argument("用法：material r g b [shininess]");
+                std::string token;
+                if (stream >> token) {
+                    try { shininess = std::stod(token); }
+                    catch (const std::exception&) { throw std::invalid_argument("高光指数必须是数值"); }
+                    if (stream >> token) throw std::invalid_argument("用法：material r g b [shininess]");
+                }
+                if (!(shininess >= 1 && shininess <= 256))
+                    throw std::invalid_argument("高光指数须为 1..256");
+                material3d.color = {static_cast<std::uint8_t>(red), static_cast<std::uint8_t>(green),
+                                    static_cast<std::uint8_t>(blue)};
+                material3d.shininess = shininess;
+                if (has3dModel) render3d();
+                std::cout << "材质颜色已设置为 (" << red << ", " << green << ", " << blue
+                          << ")，高光指数 " << shininess << "。\n";
+            } else if (command == "render") {
+                if (!has3dModel) throw std::invalid_argument("请先导入模型");
+                render3d();
+                std::cout << "已渲染 " << renderStats3d.triangles << " 个三角形，剔除 "
+                          << renderStats3d.culled << " 个，光栅化 "
+                          << renderStats3d.rasterized << " 个，覆盖 "
+                          << renderStats3d.pixels << " 个像素。\n";
+            } else if (command == "saveppm") {
+                if (!has3dModel) throw std::invalid_argument("请先导入模型");
+                std::string path = trimText(input.size() > 7 ? input.substr(7) : std::string{});
+                if (path.size() >= 2 && ((path.front() == '"' && path.back() == '"')
+                    || (path.front() == '\'' && path.back() == '\'')))
+                    path = path.substr(1, path.size() - 2);
+                if (path.empty()) throw std::invalid_argument("用法：saveppm <路径>");
+                render3d();
+                writePpm(path);
+                std::cout << "已保存 PPM：" << path << '\n';
+            } else if (command == "view3d" || command == "3d") {
+                enter3d();
+            } else if (command == "2d" || command == "back") {
+                exit3d();
+            } else if (command == "modelinfo") {
+                if (!has3dModel) throw std::invalid_argument("请先导入模型");
+                std::string name = std::filesystem::u8path(modelPath).filename().string();
+                std::cout << "模型：" << name << "，顶点 " << model3d.vertexCount()
+                          << "，三角形 " << model3d.triangleCount() << "，法线"
+                          << (model3d.normalsProvided ? "来自 OBJ" : "自动计算")
+                          << "；着色 "
+                          << (renderOptions3d.shading == graphics3d::ShadingModel::Lambert ? "Lambert" : "Phong")
+                          << "；相机 yaw " << camera3d.yaw * 180.0 / kPi << "°，pitch "
+                          << camera3d.pitch * 180.0 / kPi << "°，距离 " << camera3d.distance << "。\n";
+            }
+        } catch (const std::exception& error) {
+            std::cout << "三维操作失败：" << error.what() << '\n';
+        }
+        return true;
     };
 
     const auto submitPolygon = [&](const graphics::Polygon& polygon) {
@@ -632,7 +841,10 @@ int main() {
     };
 
     const auto selectMode = [&](DrawMode selected) {
-        if (selected == mode && !transforming()) return; // 重选当前工具不丢失已选起点。
+        if (selected == mode && !transforming() && !view3d) return; // 重选当前工具不丢失已选起点。
+        view3d = false;
+        orbiting3d = false;
+        orbitPoint.reset();
         mode = selected;
         cancelTools();
         if(mode==DrawMode::Bezier || mode==DrawMode::BSpline) curves.begin(mode==DrawMode::BSpline);
@@ -811,6 +1023,7 @@ int main() {
             } catch(const std::exception& e) {std::cout<<"拼接失败："<<e.what()<<'\n';}
             return true;
         }
+        if (modelCommand(input)) return true;
         if(transforming() && input!="objects" && input!="q" && input!="Q") {cancelTools();refreshPreview();}
         if((mode==DrawMode::Bezier||mode==DrawMode::BSpline)&&!curves.creating) curves.begin(mode==DrawMode::BSpline);
         if(curveCommand(input)) return true;
@@ -1136,15 +1349,32 @@ int main() {
     try {
         std::cout << "> " << std::flush;
         platform::WindowCallbacks callbacks;
+        const auto is3dInput = [](const std::string& input) {
+            const auto starts = [&](const char* prefix) { return input.rfind(prefix, 0) == 0; };
+            return input == "render" || input == "view3d" || input == "3d" || input == "2d"
+                || input == "back" || input == "modelinfo" || input == "model"
+                || starts("model ") || starts("shading ") || starts("light ")
+                || starts("camera ") || starts("material ") || starts("saveppm ");
+        };
         callbacks.onInput = [&](const std::string& input) {
             const bool keepRunning = handleInput(input);
-            document.commit(input == "c" || input == "C" ? "清空画布" : "键盘操作");
+            if (!is3dInput(input))
+                document.commit(input == "c" || input == "C" ? "清空画布" : "键盘操作");
             refreshPreview();
             if (keepRunning) std::cout << "> " << std::flush;
             return keepRunning;
         };
 
         callbacks.onCanvasClick = [&](graphics::Point point) {
+            if (view3d) {
+                if (!has3dModel) {
+                    std::cout << "请先通过 实验五 → 导入模型… 或 model <路径> 加载 OBJ。\n";
+                    return;
+                }
+                orbiting3d = true;
+                orbitPoint = point;
+                return;
+            }
             if(joining.active) {joinClick(point);return;}
             if(translationActive) { translationClick(point); return; }
             if(scaleActive) { scaleClick(point); return; }
@@ -1237,6 +1467,7 @@ int main() {
         };
 
         callbacks.onCanvasModifiedClick = [&, click = callbacks.onCanvasClick](graphics::Point point, bool shift) {
+            if(view3d) {click(point);return;}
             if(joining.active) {joinClick(point);return;}
             if(translationActive) { translationClick(point); return; }
             if(scaleActive) { scaleClick(point); return; }
@@ -1249,6 +1480,7 @@ int main() {
             } else click(point);
         };
         callbacks.onCanvasDoubleClick = [&](graphics::Point) {
+            if(view3d) return true;
             if(curves.creating) {curves.cancelDrag();finishDraft();return true;}
             if(transforming() || mode==DrawMode::Select) return true;
             if (mode == DrawMode::Arc) return true; // Ignore the second press at the same location.
@@ -1259,6 +1491,14 @@ int main() {
             return true;
         };
         callbacks.onCanvasMove = [&](std::optional<graphics::Point> point) {
+            if(view3d) {
+                if(orbiting3d && point && orbitPoint) {
+                    camera3d.orbit(point->x - orbitPoint->x, point->y - orbitPoint->y);
+                    orbitPoint = *point;
+                    render3d();
+                }
+                return;
+            }
             if(joining.active) {joining.move(point);refreshPreview();return;}
             if(!transforming() && (curves.creating || mode==DrawMode::Select)) {
                 try {curves.move(point);} catch(const std::exception& e) {curves.message=e.what();}
@@ -1275,6 +1515,7 @@ int main() {
             refreshPreview();
         };
         callbacks.onCanvasRelease = [&](graphics::Point point) {
+            if(view3d) {orbiting3d = false; orbitPoint.reset(); return;}
             if(curves.dragging()) {
                 try {curves.move(point);curves.release();redraw();} catch(const std::exception& e) {curves.message=e.what();curves.cancelDrag();}
                 refreshPreview();return;
@@ -1285,6 +1526,11 @@ int main() {
             clipPoints.push_back(point); hoverPoint.reset(); finishClip();
         };
         callbacks.onCancel = [&] {
+            if(view3d) {
+                if(orbiting3d) {orbiting3d = false; orbitPoint.reset();}
+                else exit3d();
+                return;
+            }
             if(curves.dragging()) {curves.cancelDrag();refreshPreview();return;}
             const bool wasTransforming=transforming();
             cancelTools();
@@ -1294,13 +1540,22 @@ int main() {
             std::cout << "\n已取消当前选点。\n> " << std::flush;
         };
 
-        callbacks.onFinish = [&] { finishDraft(); std::cout << "> " << std::flush; };
-        callbacks.onUndoPoint = [&] { undoDraftPoint(); std::cout << "> " << std::flush; };
+        callbacks.onFinish = [&] { if(view3d) return; finishDraft(); std::cout << "> " << std::flush; };
+        callbacks.onUndoPoint = [&] { if(view3d) return; undoDraftPoint(); std::cout << "> " << std::flush; };
         callbacks.displayCanvas = [&]() -> const graphics::Canvas& {
+            if (view3d) return canvas3d;
             return draftPreview ? *draftPreview : canvas;
         };
 
         callbacks.title = [&] {
+            if(view3d) {
+                std::wostringstream out;
+                out<<L"实验五｜三维光照｜"
+                   <<(renderOptions3d.shading==graphics3d::ShadingModel::Lambert?L"Lambert":L"Phong");
+                if(has3dModel) out<<L"｜"<<modelTitle()<<L"｜"<<model3d.triangleCount()<<L" 三角形";
+                else out<<L"｜请导入 OBJ 模型";
+                return out.str();
+            }
             if(joining.active) return std::wstring(L"拼接｜")+(joining.source?L"选择另一图形的目标轮廓点":L"选择要移动的图形轮廓点")+L"｜移动预览，Esc取消";
             if(curves.creating) return std::wstring(curves.spline?L"B 样条曲线":L"Bézier 曲线")+L"｜已选 "+std::to_wstring(curves.draft.size())+L" 个控制点｜单击添加，完成按钮提交";
             if(translationActive) {
@@ -1379,6 +1634,10 @@ int main() {
             return std::wstring(L"图形学实验一");
         };
         callbacks.instruction = [&]() -> std::wstring {
+            if(view3d) {
+                if(!has3dModel) return std::wstring{};
+                return L"左键拖动旋转视角\n滚轮缩放\n实验五菜单切换\nLambert/Phong\nEsc 返回二维";
+            }
             if(joining.active) {
                 if(!joining.message.empty()) return L"请选择有效轮廓附近的点。\n不能选择同一图形或填色内部。\n8像素内吸附，Esc取消。";
                 return joining.source?L"点击另一图形的轮廓作为目标。\n绿色十字为吸附点；单击拼接。\n目标不动，只移动第一个图形。":L"先点击要移动的图形轮廓。\n再点击另一图形的轮廓。\n8像素内吸附，Esc/右键取消。";
@@ -1411,12 +1670,26 @@ int main() {
         callbacks.tools.push_back({static_cast<int>(DrawMode::Select), L"选择图形", L"单击轮廓或填色区域。\nShift+单击增减选择。\n顶部 变换 → 平移/放缩/旋转。\n空白处或Esc取消。"});
         callbacks.tools.push_back({static_cast<int>(DrawMode::Bezier),L"Bézier 曲线",L"单击添加控制点，完成按钮提交。"});
         callbacks.tools.push_back({static_cast<int>(DrawMode::BSpline),L"B 样条曲线",L"设置次数，单击添加控制点。"});
-        callbacks.curveState = [&] {auto s=curves.state();if(transforming()) s.visible=false;return s;};
-        callbacks.onPointerCancel = [&] {curves.cancelDrag();joining.move(std::nullopt);refreshPreview();};
-        callbacks.onPointerReleaseOutside = [&] {curves.release();redraw();refreshPreview();};
-        callbacks.selectedTool = [&] { return static_cast<int>(mode); };
+        callbacks.tools.push_back({static_cast<int>(DrawMode::Model3D),L"三维模型",L"实验五：导入 OBJ 模型，\nLambert/Phong 光照。\n左键拖动旋转，滚轮缩放。"});
+        callbacks.curveState = [&] {auto s=curves.state();if(transforming()||view3d) s.visible=false;return s;};
+        callbacks.onPointerCancel = [&] {
+            if(view3d) {orbiting3d=false;orbitPoint.reset();return;}
+            curves.cancelDrag();joining.move(std::nullopt);refreshPreview();
+        };
+        callbacks.onPointerReleaseOutside = [&] {
+            if(view3d) {orbiting3d=false;orbitPoint.reset();return;}
+            curves.release();redraw();refreshPreview();
+        };
+        callbacks.selectedTool = [&] { return static_cast<int>(view3d ? DrawMode::Model3D : mode); };
         callbacks.onToolSelected = [&](int id) {
+            if (id == static_cast<int>(DrawMode::Model3D)) {
+                if(!view3d) { view3d=true; cancelTools(); render3d(); }
+                refreshPreview();
+                std::cout << "> " << std::flush;
+                return;
+            }
             if (id < static_cast<int>(DrawMode::Line) || id > static_cast<int>(DrawMode::BSpline)) return;
+            if(view3d) {view3d=false;orbiting3d=false;orbitPoint.reset();}
             selectMode(static_cast<DrawMode>(id));
             refreshPreview();
             std::cout << "> " << std::flush;
@@ -1427,7 +1700,7 @@ int main() {
         const auto recorded = [&](auto action, std::string label) {
             return [&, action, label](auto... args) {
                 action(args...);
-                document.commit(label);
+                if(!view3d) document.commit(label);
             };
         };
         callbacks.onCanvasClick = recorded(callbacks.onCanvasClick, "绘图或填充");
@@ -1438,14 +1711,15 @@ int main() {
         const auto doubleClick = callbacks.onCanvasDoubleClick;
         callbacks.onCanvasDoubleClick = [&, doubleClick](graphics::Point point) {
             const bool handled = doubleClick(point);
-            document.commit("完成裁剪"); return handled;
+            if(!view3d) document.commit("完成裁剪");
+            return handled;
         };
         callbacks.documentState = [&] {
             platform::DocumentMenuState state{document.dirty(), document.canUndo(), document.canRedo(),
                 document.path(), document.undoLabel(), document.redoLabel(), currentStyle, currentFill.color};
-            state.canTransform=!scene.selection().empty() && !transforming();
-            state.transformActive=transforming();
-            state.canJoin=joining.available()&&!transforming();
+            state.canTransform=!view3d && !scene.selection().empty() && !transforming();
+            state.transformActive=transforming() || view3d;
+            state.canJoin=!view3d && joining.available()&&!transforming();
             bool haveStroke = false, haveFill = false;
             const auto sameColor = [](graphics::Color a, graphics::Color b) {
                 return a.red == b.red && a.green == b.green && a.blue == b.blue;
@@ -1479,11 +1753,39 @@ int main() {
         callbacks.onScale = scaleSelection;
         callbacks.onRotate = rotateSelection;
         callbacks.onJoin = beginJoin;
+        callbacks.modelState = [&] {
+            platform::ModelViewState state;
+            state.active = view3d;
+            state.hasModel = has3dModel;
+            state.shading = renderOptions3d.shading == graphics3d::ShadingModel::Lambert ? 0 : 1;
+            state.triangles = model3d.triangleCount();
+            state.modelName = modelTitle();
+            return state;
+        };
+        callbacks.onOpenModel = openModel;
+        callbacks.onShading = [&](int shading) {
+            renderOptions3d.shading = shading == 0
+                ? graphics3d::ShadingModel::Lambert : graphics3d::ShadingModel::Phong;
+            if (has3dModel) { view3d = true; cancelTools(); render3d(); }
+        };
+        callbacks.onResetView = [&] {
+            if (!has3dModel) return;
+            camera3d.frame(model3d.center(), model3d.radius());
+            render3d();
+        };
+        callbacks.onExit3D = exit3d;
+        callbacks.onWheel = [&](int delta) {
+            if (!view3d || !has3dModel || delta == 0) return;
+            camera3d.zoom(static_cast<double>(delta) / 120.0);
+            render3d();
+        };
         callbacks.onNewDocument = [&] {
+            view3d = false; orbiting3d = false; orbitPoint.reset();
             document.newDocument(); cancelTools(); mode = DrawMode::Line;
             fillMessage.clear(); redraw(); refreshPreview();
         };
         callbacks.onOpenDocument = [&](const std::string& path) {
+            view3d = false; orbiting3d = false; orbitPoint.reset();
             document.open(path); cancelTools(); mode = DrawMode::Line;
             fillMessage.clear(); redraw(); refreshPreview();
         };

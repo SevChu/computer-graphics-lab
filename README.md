@@ -23,8 +23,10 @@
 | 实验三挑战任务 | 轮廓点拼接 | 轮廓吸附、源图形平移、预览/取消/撤销 |
 | 实验四 | 任意次数 Bézier 曲线与鼠标控制点编辑 | de Casteljau、自适应细分、侧栏与曲线菜单 |
 | 实验四挑战任务 | 任意次数 B 样条曲线 | de Boor、均匀夹持节点、次数与控制点编辑 |
+| 实验五（选做） | 三维模型 Lambert 光照 | OBJ 导入、Z-buffer 软件光栅化、逐像素漫反射 |
+| 实验五挑战任务 | Phong 光照与自动法线 | 镜面高光、面积加权顶点法线 |
 
-`main` 为默认分支；本次实验三、四融合代码位于 `intergration/lab4`（已上传 GitHub），提交材料见[实验四提交说明](docs/lab4-submission.md)；`intergration/lab3` 汇总远端已有的实验三与 macOS 适配提交；`integration/lab2` 为实验二集成分支；`integration/lab1` 保留实验一的集成版本。实验三、四分支按约定使用 `intergration` 拼写。
+`main` 为默认分支；实验三、四融合代码位于 `integration/lab4`（已上传 GitHub），提交材料见[实验四提交说明](docs/lab4-submission.md)；`integration/lab3` 汇总远端已有的实验三与 macOS 适配提交；`integration/lab2` 为实验二集成分支；`integration/lab1` 保留实验一的集成版本。实验五在 `feature/lab5-lighting` 分支实现 Windows 三维光照查看模式，不写入 `.cgl` 文档。
 
 ## 构建与运行
 
@@ -148,6 +150,27 @@ macOS 在画布窗口处于前台时，在屏幕顶部显示“文件 / 编辑 /
 完成后自动选中曲线。拖动控制点实时预览，松开提交一次修改；Esc/右键取消拖动。选中控制点后可在侧栏输入画布 X/Y 精确修改或删除。辅助折线可隐藏，支持原有样式、平移/放缩/旋转、撤销重做和文件保存读取。窗口失去焦点时取消拖动，画布外松开保留最后有效位置。
 
 控制台支持 `bezier` / `bspline`、`point x y`、`degree p`、`done` / `undo` / `cancel`；直接创建使用 `bezier 坐标对...` 或 `bspline 次数 坐标对...`。已有曲线用 `curveinfo ID`、`setcp ID 编号 x y`、`delcp ID 编号`、`setdegree ID p` 编辑。编号从 0 开始，坐标支持小数。完整使用说明、算法限制、文档版本与验证边界见[实验四曲线说明](docs/lab4-curves.md)。
+
+### 实验五：三维光照（Windows）
+
+左侧新增“三维模型”，顶部新增“实验五”菜单。`实验五 → 导入 OBJ 模型…` 读取 `v` / `vn` / `f`，自动取景并进入独立三维视图；二维画布和 `.cgl` 文档保持不变。菜单可切换 Lambert / Phong、重置视角或返回二维。
+
+三维视图中按住左键拖动旋转相机，滚轮缩放；Esc 先结束拖动，再按一次返回二维。侧栏显示模型名、三角形数和当前光照模型。字符命令：
+
+```text
+model examples/models/sphere.obj
+shading lambert | shading phong
+light x y z
+camera reset
+camera yaw pitch distance
+material r g b [shininess]
+render
+saveppm build/sphere.ppm
+modelinfo
+2d
+```
+
+渲染使用 800 × 600 软件光栅化、近平面裁剪和 Z-buffer。Lambert 为环境光 + 漫反射；Phong 额外计算镜面高光。OBJ 缺少 `vn` 时按面积加权自动生成顶点法线（挑战题）。实现、限制和验收步骤见[实验五光照说明](docs/lab5-lighting.md)与[Windows 验收清单](docs/lab5-windows-acceptance.md)。
 
 ### 样式配置
 
@@ -284,6 +307,7 @@ clipc 100 300 700 300 400 100 700 500 100 500
 | 多边形扫描转换 | `polygon.*`、`scan_convert_polygon.*`、`scan_span.hpp` | 几何验证、ET/AET 扫描与水平填充区间生成 |
 | 连通区域填充 | `scanline_fill.*` | 基于当前像素颜色的四连通扫描线填充 |
 | 几何裁剪 | `clip_line.*` | 矩形与凸多边形窗口的线段裁剪 |
+| 三维模型与光照 | `include/graphics3d/*.hpp` | OBJ 导入、自动法线、轨道相机、近平面裁剪、Z-buffer、Lambert/Phong |
 | 像素缓冲 | `canvas.*` | RGB 像素存储、单像素访问与水平区间写入 |
 | 交互状态 | `line_tool.hpp`、`arc_tool.*`、`arc3_tool.hpp`、`polygon_tool.hpp` | 设备无关的选点状态管理 |
 | 应用协调 | `src/main.cpp` | 命令解析、工具切换、图形提交与绘制调度 |
@@ -298,6 +322,8 @@ clipc 100 300 700 300 400 100 700 500 100 500
 | 整数像素坐标 | 有符号 32 位整数，范围为 −2147483648～2147483647 |
 | 裁剪输入 | 有限浮点坐标；可用时使用扩展精度；矩形求交对极大数使用二进制缩放以兼容 Apple Silicon，输出舍入后检查整数范围 |
 | 多边形顶点数 | 最多 128 个 |
+| OBJ 模型 | 最多 200000 个顶点、200000 条法线、400000 个三角形；坐标绝对值不超过 1000000 |
+| 三维渲染 | 800 × 600，透视近平面 0.05、远平面 1000，单方向光，无纹理/阴影/抗锯齿 |
 | 直线中心像素数 | 最多 100000 个 |
 | 多边形轮廓像素数 | 最多 100000 个 |
 | 多边形扫描转换 | 最多 100000 行、1000000 个水平区间、16000000 个填充像素 |
@@ -316,7 +342,7 @@ clipc 100 300 700 300 400 100 700 500 100 500
 python tests/command_smoke.py
 ```
 
-构建脚本包含十六组 C++ 测试，覆盖图元光栅化、交互状态、几何构造、描边、画布、多边形扫描转换、种子填充、裁剪及应用回调集成。命令测试启动真实应用程序，验证命令解析、像素数量、对象计数、错误恢复与退出行为。
+构建脚本包含十七组 C++ 测试，覆盖图元光栅化、交互状态、几何构造、描边、画布、多边形扫描转换、种子填充、裁剪、三维数学/OBJ/光照及应用回调集成。命令测试启动真实应用程序，验证命令解析、像素数量、对象计数、错误恢复与退出行为。
 
 裁剪测试包含两种窗口算法的结果核对、正反绕序、边界接触、非法窗口、大坐标及退化窗口；挑战任务的命令测试包含三角形和六边形窗口。算法与命令测试不替代原生窗口的人工视觉验收。
 
@@ -335,5 +361,7 @@ python tests/window_smoke.py --mouse
 - [实验一集成与验证记录](docs/lab1-integration-validation.md)
 - [实验二接口与算法约定](docs/lab2-design-notes.md)
 - [实验二集成与验证记录](docs/lab2-integration-validation.md)
+- [实验五光照实现与限制](docs/lab5-lighting.md)
+- [实验五 Windows 验收清单](docs/lab5-windows-acceptance.md)
 - [课程实验要求](Reference/计算机图形学实验.pdf)
 - [课程项目考核说明](Reference/《计算机图形学》课程项目考核说明.pdf)
