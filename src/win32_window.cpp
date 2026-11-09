@@ -8,6 +8,7 @@
 #include "win32_document_ui.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <exception>
 #include <memory>
@@ -43,6 +44,9 @@ struct WindowState {
     HWND curveInfo=nullptr,curveError=nullptr,curveDegree=nullptr,curveX=nullptr,curveY=nullptr;
     std::vector<std::pair<int,HWND>> curveButtons;
     HMENU curveMenu=nullptr;
+    std::vector<HWND> curveViews,animationViews,animationButtons;
+    HWND animationInfo=nullptr;
+    std::chrono::steady_clock::time_point lastTick=std::chrono::steady_clock::now();
     HFONT font = nullptr;
     std::unique_ptr<Win32DocumentUi> documentUi;
     std::atomic<bool> stopping{false};
@@ -160,6 +164,18 @@ void refreshWindow(WindowState& state) {
         }
         SendMessageW(state.toolList, LB_SETCURSEL, index, 0);
     }
+    const auto animation=state.callbacks.animationState?state.callbacks.animationState():AnimationPanelState{};
+    for(auto h:state.curveViews)ShowWindow(h,animation.active?SW_HIDE:SW_SHOW);
+    for(auto h:state.animationViews)ShowWindow(h,animation.active?SW_SHOW:SW_HIDE);
+    if(state.animationInfo)SetWindowTextW(state.animationInfo,animation.status.c_str());
+    for(std::size_t i=0;i<state.animationButtons.size();++i) {
+        const wchar_t* label=animationControls()[i].label;
+        if(i==0)label=animation.playing?L"暂停":L"播放";
+        if(i==5)label=animation.guides?L"隐藏辅助线":L"显示辅助线";
+        if(i==8)label=animation.night?L"切换日间":L"切换夜间";
+        if(i==9)label=animation.road?L"结束道路编辑":L"编辑道路";
+        SetWindowTextW(state.animationButtons[i],label);
+    }
     if(state.callbacks.curveState && state.curveInfo) {
         const auto st=state.callbacks.curveState();
         std::wstring info=st.visible?(std::wstring(st.spline?L"B 样条":L"Bézier")+L" · "+std::to_wstring(st.degree)+L" 次 · "+std::to_wstring(st.count)+L" 个点"):L"曲线参数：选择曲线工具或曲线";
@@ -174,7 +190,7 @@ void refreshWindow(WindowState& state) {
             EnableWindow(button,curveEnabled(st,tag));
             if(tag==6) SendMessageW(button,BM_SETCHECK,st.showControls?BST_CHECKED:BST_UNCHECKED,0);
         }
-        for(int tag=1;tag<=14;++tag) EnableMenuItem(state.curveMenu,2000+tag,MF_BYCOMMAND|(curveEnabled(st,tag)?MF_ENABLED:MF_GRAYED));
+        for(int tag=1;tag<=14;++tag) EnableMenuItem(state.curveMenu,2000+tag,MF_BYCOMMAND|(!animation.active&&curveEnabled(st,tag)?MF_ENABLED:MF_GRAYED));
         CheckMenuItem(state.curveMenu,2006,MF_BYCOMMAND|(st.showControls?MF_CHECKED:MF_UNCHECKED));
     }
     InvalidateRect(state.window, nullptr, FALSE);
@@ -214,6 +230,16 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     if (!state) return DefWindowProcW(window, message, wParam, lParam);
 
     switch (message) {
+    case WM_TIMER:
+        if(wParam!=1)return DefWindowProcW(window,message,wParam,lParam);
+        try {
+            const auto now=std::chrono::steady_clock::now();
+            const double dt=std::chrono::duration<double>(now-state->lastTick).count();state->lastTick=now;
+            if((!state->documentUi||!state->documentUi->busy()) && state->callbacks.onTick && state->callbacks.onTick(dt)) {
+                RECT area{kSidebarWidth,0,kSidebarWidth+800,600};InvalidateRect(window,&area,FALSE);
+            }
+        } catch(...) {state->windowError=std::current_exception();DestroyWindow(window);}
+        return 0;
     case WM_ACTIVATE:
         if(LOWORD(wParam)==WA_INACTIVE && state->callbacks.onPointerCancel) {
             state->callbacks.onPointerCancel();refreshWindow(*state);
@@ -282,8 +308,13 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_COMMAND:
         try {
+            if(LOWORD(wParam)==3099){state->callbacks.onInput("park");SetFocus(window);refreshWindow(*state);return 0;}
+            if(LOWORD(wParam)>=3000&&LOWORD(wParam)<3000+animationControls().size()) {
+                state->callbacks.onAnimationAction(animationControls()[LOWORD(wParam)-3000].command);
+                SetFocus(window);refreshWindow(*state);return 0;
+            }
             if(LOWORD(wParam)>=2001 && LOWORD(wParam)<=2014) {
-                if(curveEnabled(state->callbacks.curveState(),LOWORD(wParam)-2000)) curveAction(*state,LOWORD(wParam)-2000);
+                if((!state->callbacks.animationState||!state->callbacks.animationState().active)&&curveEnabled(state->callbacks.curveState(),LOWORD(wParam)-2000)) curveAction(*state,LOWORD(wParam)-2000);
                 refreshWindow(*state);return 0;
             }
             if (lParam == 0 && state->documentUi && state->documentUi->handleCommand(LOWORD(wParam))) {
@@ -400,6 +431,7 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         } catch (...) { state->windowError = std::current_exception(); DestroyWindow(window); }
         return 0;
     case WM_DESTROY:
+        KillTimer(window,1);
         state->stopping.store(true);
         PostQuitMessage(0);
         return 0;
@@ -470,6 +502,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         const auto child=[&](const wchar_t* cls,const wchar_t* label,int id,int x,int y,int w,int h,DWORD extra=0) {
             HWND control=CreateWindowExW(0,cls,label,WS_CHILD|WS_VISIBLE|extra,x,y,w,h,state.window,reinterpret_cast<HMENU>(INT_PTR(id)),instance,nullptr);
             if(!control) throw std::runtime_error("无法创建曲线面板");
+            if(id>=2000&&id<3000)state.curveViews.push_back(control);
             SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return control;
         };
         const auto button=[&](const wchar_t* label,int tag,int x,int y,int w,DWORD extra=BS_PUSHBUTTON) {
@@ -485,6 +518,12 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         button(L"显示控制折线",6,16,407,200,BS_AUTOCHECKBOX);
         button(L"完成",9,12,443,68);button(L"撤回点",10,82,443,76);button(L"取消",11,160,443,68);
         state.curveError=child(L"STATIC",L"",2107,16,476,208,32);
+        state.animationInfo=child(L"STATIC",L"",3100,16,258,208,38);state.animationViews.push_back(state.animationInfo);
+        for(std::size_t i=0;i<animationControls().size();++i) {
+            auto b=child(L"BUTTON",animationControls()[i].label,3000+int(i),12+int(i%2)*110,300+int(i/2)*33,106,28,WS_TABSTOP);
+            state.animationButtons.push_back(b);state.animationViews.push_back(b);
+        }
+        child(L"BUTTON",L"动画演示",3099,142,16,86,28,WS_TABSTOP);
         state.curveMenu=CreatePopupMenu();
         for(auto entry:std::vector<std::pair<int,const wchar_t*>>{{1,L"新建 Bézier 曲线"},{2,L"新建 B 样条曲线"},{9,L"完成当前曲线"},{10,L"撤回最后一个控制点"},{11,L"取消当前绘制"},{14,L"编辑选中曲线的控制点"},{12,L"设置 B 样条次数…"},{13,L"设置控制点坐标…"},{5,L"删除选中控制点"},{6,L"显示控制折线"}})
             AppendMenuW(state.curveMenu,MF_STRING,2000+entry.first,entry.second);
@@ -495,6 +534,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         UnregisterClassW(kWindowClass, instance);
         throw;
     }
+    if(!SetTimer(state.window,1,20,nullptr)) {DestroyWindow(state.window);throw std::runtime_error("无法创建动画定时器");}
     ShowWindow(state.window, SW_SHOWNORMAL);
     UpdateWindow(state.window);
     const HANDLE reader = CreateThread(nullptr, 0, readConsoleLines, &state, 0, nullptr);

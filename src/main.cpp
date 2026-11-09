@@ -1,4 +1,6 @@
 #include "graphics/types.hpp"
+#include "graphics/park_animation.hpp"
+#include <iomanip>
 #include "graphics/scene.hpp"
 #include "graphics/document.hpp"
 #include "graphics/rasterize_line.hpp"
@@ -1504,6 +1506,75 @@ int main() {
             curves.cancelDrag();
             document.setLineStyle(style, mode == DrawMode::Select); redraw(); refreshPreview();
         };
+
+        // Animation owns a separate buffer and model. Existing callbacks and the
+        // experiment Document remain intact when entering/leaving presentation mode.
+        graphics::ParkAnimation park;
+        bool parkActive=false;
+        constexpr int parkTool=100;
+        const auto leavePark=[&] {park.setPlaying(false);park.cancelDrag();parkActive=false;};
+        const auto enterPark=[&] {cancelTools();refreshPreview();parkActive=true;};
+        callbacks.tools.push_back({parkTool,L"摩天轮动画",L"播放与参数控制见下方面板。"});
+        callbacks.animationState=[&] {
+            platform::AnimationPanelState s;
+            s.active=parkActive;s.playing=park.playing();s.guides=park.guides();s.night=park.night();s.road=park.editingRoad();
+            std::wostringstream text;text<<std::fixed<<std::setprecision(1)<<L"速度 "<<park.speed()<<L"×  缩放 "<<park.scale()<<L"×\n"
+                <<(park.direction()>0?L"顺时针":L"逆时针")<<L" · "<<(park.playing()?L"播放中":L"已暂停");s.status=text.str();return s;
+        };
+        callbacks.onAnimationAction=[&](const std::string& command) {
+            if(command=="exit") {leavePark();return;}
+            if(!parkActive)enterPark();
+            park.action(command);
+        };
+        callbacks.onTick=[&](double dt) {return parkActive&&park.update(dt);};
+        callbacks.onInput=[&, previous=callbacks.onInput](const std::string& input) {
+            std::istringstream stream(input);std::string cmd;stream>>cmd;
+            if(cmd=="park") {
+                std::string action;std::getline(stream>>std::ws,action);
+                try {
+                    if(action.empty()||action=="show")enterPark();
+                    else if(action=="exit")leavePark();
+                    else {park.action(action);if(!parkActive)enterPark();}
+                }catch(const std::exception& e){std::cout<<"动画参数无效："<<e.what()<<'\n';}
+                std::cout<<"> "<<std::flush;return true;
+            }
+            if(parkActive && cmd!="q" && cmd!="Q") {std::cout<<"请先返回实验，或使用 park 动画命令。\n> "<<std::flush;return true;}
+            return previous(input);
+        };
+        callbacks.onToolSelected=[&,previous=callbacks.onToolSelected](int id) {
+            if(id==parkTool) {enterPark();return;}
+            if(id<0||id>static_cast<int>(DrawMode::BSpline))return;
+            leavePark();previous(id);
+        };
+        callbacks.selectedTool=[&,previous=callbacks.selectedTool] {return parkActive?parkTool:previous();};
+        callbacks.displayCanvas=[&,previous=callbacks.displayCanvas]() -> const graphics::Canvas& {return parkActive?park.render():previous();};
+        callbacks.title=[&,previous=callbacks.title] {return parkActive?std::wstring(L"摩天轮动画｜拖动主体移动｜Esc 取消拖动，Enter 播放/暂停"):previous();};
+        callbacks.instruction=[&,previous=callbacks.instruction]() -> std::wstring {
+            if(!parkActive)return previous();
+            return park.editingRoad()?L"拖动道路控制点调整曲线。\nEsc / 右键取消当前拖动。\n再次点击编辑道路返回移动。":L"拖动摩天轮整体移动。\nEnter 播放/暂停。\n切换绘图工具返回原实验。";
+        };
+        callbacks.curveState=[&,previous=callbacks.curveState] {auto s=previous();if(parkActive)s.visible=false;return s;};
+        callbacks.documentState=[&,previous=callbacks.documentState] {auto s=previous();if(parkActive){s.canUndo=s.canRedo=s.canTransform=s.canJoin=false;s.transformActive=true;}return s;};
+        callbacks.onCanvasClick=[&,previous=callbacks.onCanvasClick](graphics::Point p){if(parkActive)park.press(p);else previous(p);};
+        callbacks.onCanvasModifiedClick=[&,previous=callbacks.onCanvasModifiedClick](graphics::Point p,bool shift){if(parkActive)park.press(p);else previous(p,shift);};
+        callbacks.onCanvasDoubleClick=[&,previous=callbacks.onCanvasDoubleClick](graphics::Point p){return parkActive?true:previous(p);};
+        callbacks.onCanvasMove=[&,previous=callbacks.onCanvasMove](std::optional<graphics::Point> p){if(parkActive)park.move(p);else previous(p);};
+        callbacks.onCanvasRelease=[&,previous=callbacks.onCanvasRelease](graphics::Point p){if(parkActive){park.move(p);park.release();}else previous(p);};
+        callbacks.onPointerReleaseOutside=[&,previous=callbacks.onPointerReleaseOutside]{if(parkActive)park.release();else previous();};
+        callbacks.onPointerCancel=[&,previous=callbacks.onPointerCancel]{if(parkActive)park.cancelDrag();else previous();};
+        callbacks.onCancel=[&,previous=callbacks.onCancel]{if(parkActive)park.cancelDrag();else previous();};
+        callbacks.onFinish=[&,previous=callbacks.onFinish]{if(parkActive)park.setPlaying(!park.playing());else previous();};
+        // Editing actions never silently change the hidden experiment document.
+        const auto experimentOnly=[&](auto action) {return [&,action](auto... args){if(!parkActive)action(args...);};};
+        callbacks.onUndoPoint=experimentOnly(callbacks.onUndoPoint);
+        callbacks.onUndoEdit=experimentOnly(callbacks.onUndoEdit);callbacks.onRedoEdit=experimentOnly(callbacks.onRedoEdit);
+        callbacks.onTranslate=experimentOnly(callbacks.onTranslate);callbacks.onTranslateTo=experimentOnly(callbacks.onTranslateTo);
+        callbacks.onScale=experimentOnly(callbacks.onScale);callbacks.onRotate=experimentOnly(callbacks.onRotate);callbacks.onJoin=experimentOnly(callbacks.onJoin);
+        callbacks.onStrokeColor=experimentOnly(callbacks.onStrokeColor);callbacks.onFillColor=experimentOnly(callbacks.onFillColor);
+        callbacks.onStrokeWidth=experimentOnly(callbacks.onStrokeWidth);callbacks.onLineStyle=experimentOnly(callbacks.onLineStyle);
+        callbacks.onNewDocument=[&,previous=callbacks.onNewDocument]{leavePark();previous();};
+        callbacks.onOpenDocument=[&,previous=callbacks.onOpenDocument](const std::string& path){leavePark();previous(path);};
+        std::cout<<"动画：侧栏摩天轮动画，或 park；park play/pause/reset/reverse；park speed 0.6；park scale 1；park move dx dy；park guides/night/road；park exit。\n";
 
         platform::runCanvasWindow(canvas, std::move(callbacks));
     } catch (const std::exception& error) {

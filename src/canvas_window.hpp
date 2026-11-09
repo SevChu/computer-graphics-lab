@@ -41,10 +41,29 @@ struct DocumentMenuState {
     bool canTransform = false, transformActive = false, canJoin = false;
 };
 
+struct AnimationPanelState {
+    bool active=false, playing=false, guides=false, night=false, road=false;
+    std::wstring status;
+};
+struct AnimationControl { const wchar_t* label; const char* command; };
+inline const std::vector<AnimationControl>& animationControls() {
+    static const std::vector<AnimationControl> controls{
+        {L"播放", "toggle"}, {L"重置", "reset"},
+        {L"减速", "slower"}, {L"加速", "faster"},
+        {L"换向", "reverse"}, {L"辅助线", "guides"},
+        {L"缩小", "zoom-out"}, {L"放大", "zoom-in"},
+        {L"昼夜切换", "night"}, {L"编辑道路", "road"},
+        {L"返回实验", "exit"}};
+    return controls;
+}
+
 // The window reports input; the application decides what that input means.
 // All callbacks execute on the window thread.
 struct WindowCallbacks {
     InputHandler onInput;
+    std::function<AnimationPanelState()> animationState;
+    std::function<void(const std::string&)> onAnimationAction;
+    std::function<bool(double)> onTick; // monotonic seconds; true requests a repaint
     std::function<interaction::CurvePanelState()> curveState;
     std::function<void()> onPointerCancel, onPointerReleaseOutside;
     std::function<DocumentMenuState()> documentState;

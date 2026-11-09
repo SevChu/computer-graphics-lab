@@ -14,7 +14,7 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     auto titleHas = [&](const wchar_t* text) { return cb.title().find(text) != std::wstring::npos; };
     auto clear = [&] { expect(cb.onInput("c"), "clear must keep application running"); };
 
-    expect(cb.tools.size() == 10, "sidebar must expose original tools and two curve tools");
+    expect(cb.tools.size() == 11, "sidebar must expose original tools and two curve tools");
     const int lineId = cb.tools[0].id, arcId = cb.tools[1].id, arc3Id = cb.tools[2].id;
     expect(cb.selectedTool() == lineId, "initial sidebar selection must be line");
     cb.onToolSelected(arc3Id);
@@ -571,6 +571,24 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks cb) {
     cb.onUndoEdit();cb.onInput("join 1 200 100 2 300 300");
     expect(canvas.pixels()==afterJoin,"console and mouse join produce same geometry");
     cb.onInput("join");cb.onToolSelected(lineId);expect(!cb.documentState().transformActive,"changing tool cancels join");
+    const auto savedExperiment=canvas.pixels();const auto savedDoc=cb.documentState();const auto savedTool=cb.selectedTool();
+    expect(cb.animationState&&!cb.animationState().active&&cb.onTick,"animation callbacks registered");
+    cb.onInput("park");expect(cb.animationState().active&&cb.selectedTool()==100,"enter animation via console");
+    expect(cb.displayCanvas().pixels()!=savedExperiment,"animation has independent display buffer");
+    cb.onInput("c");cb.onUndoEdit();cb.onFillColor({255,0,0});cb.onRotate(30,graphics::ReferencePointMode::Centroid);
+    expect(canvas.pixels()==savedExperiment,"animation must protect experiment edits");
+    cb.onAnimationAction("play");const auto firstFrame=cb.displayCanvas().pixels();
+    for(int i=0;i<12;++i)cb.onTick(.02);
+    expect(cb.displayCanvas().pixels()!=firstFrame,"native frame callback animates");
+    cb.onFinish();expect(!cb.animationState().playing,"Enter pauses animation");
+    cb.onAnimationAction("night");cb.onAnimationAction("guides");cb.onAnimationAction("road");
+    cb.onCanvasClick({190,547});cb.onCanvasMove(graphics::Point{210,555});cb.onCancel();cb.displayCanvas();
+    cb.onAnimationAction("exit");
+    expect(!cb.animationState().active&&cb.selectedTool()==savedTool&&cb.displayCanvas().pixels()==savedExperiment,"exit restores experiment pixels/tool");
+    auto restored=cb.documentState();expect(restored.dirty==savedDoc.dirty&&restored.canUndo==savedDoc.canUndo&&restored.canRedo==savedDoc.canRedo&&restored.undoLabel==savedDoc.undoLabel,"animation polluted experiment history");
+    cb.onToolSelected(100);cb.onAnimationAction("play");cb.onToolSelected(lineId);
+    expect(!cb.animationState().active&&!cb.animationState().playing&&canvas.pixels()==savedExperiment,"tool switch exits without changing document");
+    cb.onInput("park speed -1");expect(!cb.animationState().active,"invalid command must not enter presentation");
     std::cout << "Application callback integration passed.\n";
 }
 } // namespace platform

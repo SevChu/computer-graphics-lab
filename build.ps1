@@ -16,6 +16,7 @@ $taskCommonFlags = @('-std=c++17', '-Wall', '-Wextra', '-Wpedantic', '-g',
 
 $taskAppSources = @(
     'src\main.cpp',
+    'src\park_animation.cpp',
     'src\scene.cpp',
     'src\document.cpp',
     'src\rasterize_line.cpp',
@@ -47,7 +48,7 @@ if ($Test) {
     # 每个测试显式列出所需源文件，避免增量拼接 $taskSources 造成的遗漏。
     $taskTestSources = @{
         'curve_test' = @('src\document.cpp', 'src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\clip_line.cpp')
-        'application_flow_test' = @('src\document.cpp', 'src\scene.cpp', 'src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
+        'application_flow_test' = @('src\park_animation.cpp', 'src\document.cpp', 'src\scene.cpp', 'src\main.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'scene_test' = @('src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'document_test' = @('src\document.cpp', 'src\scene.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\arc_by_endpoints.cpp', 'src\arc_tool.cpp', 'src\canvas.cpp', 'src\polygon.cpp', 'src\scan_convert_polygon.cpp', 'src\scanline_fill.cpp', 'src\clip_line.cpp')
         'scan_convert_polygon_test' = @('src\scan_convert_polygon.cpp', 'src\polygon.cpp', 'src\rasterize_line.cpp')
@@ -63,6 +64,7 @@ if ($Test) {
         'scanline_fill_test' = @('src\scanline_fill.cpp', 'src\canvas.cpp')
         'clip_line_test'         = @('src\clip_line.cpp')
     }
+    $taskTestSources['park_animation_test'] = @('src\park_animation.cpp', 'src\canvas.cpp', 'src\rasterize_line.cpp', 'src\rasterize_arc.cpp', 'src\rasterize_stroke.cpp', 'src\scan_convert_polygon.cpp', 'src\polygon.cpp', 'src\clip_line.cpp')
     foreach ($taskTestName in $taskTestSources.Keys) {
         $taskSources = @((Join-Path $PSScriptRoot "tests\$taskTestName.cpp"))
         $taskSources += $taskTestSources[$taskTestName] | ForEach-Object { Join-Path $PSScriptRoot $_ }

@@ -195,3 +195,15 @@ assert "拼接完成" in combined and combined.count("拼接失败：") == 2, co
 assert "放缩失败：" in combined and "旋转失败：" in combined, combined
 assert "#1 Bezier曲线" in combined and "#2 B样条曲线" in combined, combined
 print("Lab 3+4 command integration passed: affine curve edits, contour joining, one-step undo/redo and invalid inputs.")
+
+
+park = run("\n".join([
+    "20 20 80 20", "park", "park play", "park speed 1.2", "park reverse",
+    "park pause", "park night", "park guides", "park road", "park scale 0.8",
+    "park move -20 15", "park speed -1", "park scale 0", "park play extra",
+    "c", "park exit", "objects", "q", "",
+]))
+assert park.count("动画参数无效") == 3, park
+assert "请先返回实验" in park, park
+assert "退出时共有 1 条线段、0 条圆弧" in park, park
+print("Animation command integration passed: mode isolation, controls and invalid arguments.")
