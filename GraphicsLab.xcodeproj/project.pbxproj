@@ -5,6 +5,9 @@
 	};
 	"objectVersion" = 56;
 	"objects" = {
+        "FC9A02EAF100000000000001" = { isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "src/park_animation.cpp"; sourceTree = SOURCE_ROOT; };
+        "FC9A02EAF100000000000002" = { isa = PBXBuildFile; fileRef = "FC9A02EAF100000000000001"; };
+
 		"B26E19F5022A22388D482E83" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.cpp.cpp";
@@ -382,6 +385,7 @@
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = "2147483647";
 			"files" = (
+                "FC9A02EAF100000000000002",
 				"33610D4A5E738733B9D5B12F",
 				"447FBEF18606D99B6AFF82E1",
 				"32C7B85E17A197F11380736B",
@@ -1921,6 +1925,7 @@
 			"isa" = "PBXGroup";
 			"name" = "src";
 			"children" = (
+                "FC9A02EAF100000000000001",
 				"B26E19F5022A22388D482E83",
 				"E75D79BC5BC69DAC07824D26",
 				"69FE3D295EADF3859E8DA6A5",

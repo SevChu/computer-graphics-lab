@@ -389,8 +389,9 @@ void Win32DocumentUi::refreshMenus() {
     enable(transforms_,JoinContours,!busy_ && state.canJoin && bool(callbacks_.onJoin));
     enable(rotation_,RotatePivot,!busy_ && state.canTransform && bool(callbacks_.onRotate));
     enable(file_, Open, !busy_ && bool(callbacks_.onOpenDocument));
-    enable(file_, Save, !busy_ && bool(callbacks_.onSaveDocument));
-    enable(file_, SaveAs, !busy_ && bool(callbacks_.onSaveDocument));
+    const bool animation=callbacks_.animationState&&callbacks_.animationState().active;
+    enable(file_, Save, !busy_ && !animation && bool(callbacks_.onSaveDocument));
+    enable(file_, SaveAs, !busy_ && !animation && bool(callbacks_.onSaveDocument));
     enable(file_, Close, !busy_);
     label(edit_, Undo, L"撤销(&U)" + (state.canUndo ? L" " + wide(state.undoLabel) : L"") + L"\tCtrl+Z");
     label(edit_, Redo, L"重做(&R)" + (state.canRedo ? L" " + wide(state.redoLabel) : L"") + L"\tCtrl+Y / Ctrl+Shift+Z");

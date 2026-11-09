@@ -19,7 +19,7 @@ task_sdk=$(xcrun --sdk macosx --show-sdk-path)
 task_flags=(-std=c++17 -Wall -Wextra -Wpedantic -g -isysroot "$task_sdk" -I include)
 task_sources=(src/rasterize_line.cpp src/rasterize_arc.cpp src/rasterize_stroke.cpp
   src/arc_by_endpoints.cpp src/arc_tool.cpp src/canvas.cpp src/polygon.cpp
-  src/scan_convert_polygon.cpp src/scanline_fill.cpp src/clip_line.cpp src/scene.cpp src/document.cpp)
+  src/scan_convert_polygon.cpp src/scanline_fill.cpp src/clip_line.cpp src/scene.cpp src/document.cpp src/park_animation.cpp)
 mkdir -p build/macos
 task_objects=()
 for task_source in "${task_sources[@]}"; do

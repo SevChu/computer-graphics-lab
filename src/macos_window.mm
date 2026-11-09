@@ -4,6 +4,7 @@
 #include "canvas_window.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -26,6 +27,7 @@ struct WindowState {
     bool tooLong = false;
     bool stopped = false;
     std::exception_ptr error;
+    std::chrono::steady_clock::time_point lastTick=std::chrono::steady_clock::now();
 };
 }
 
@@ -46,6 +48,11 @@ struct WindowState {
 @property(nonatomic, strong) NSTextField* curveX;
 @property(nonatomic, strong) NSTextField* curveY;
 @property(nonatomic, strong) NSMutableArray<NSButton*>* curveButtons;
+@property(nonatomic, strong) NSArray<NSView*>* curveViews;
+@property(nonatomic, strong) NSMutableArray<NSView*>* animationViews;
+@property(nonatomic, strong) NSMutableArray<NSButton*>* animationButtons;
+@property(nonatomic, strong) NSTextField* animationInfo;
+- (void)animationAction:(id)sender;
 - (void)curveAction:(id)sender;
 @property(nonatomic, strong) NSAlert* styleAlert;
 @property(nonatomic, strong) NSArray<NSTextField*>* styleFields;
@@ -440,6 +447,13 @@ struct WindowState {
         } catch(const std::exception& error) { [self showError:error]; }
     }];
 }
+- (void)animationAction:(id)sender {
+    try {
+        if([sender tag]<0) self.state->callbacks.onInput("park");
+        else self.state->callbacks.onAnimationAction(platform::animationControls().at([sender tag]).command);
+        [self.window makeFirstResponder:self.canvasView];[self refresh];
+    } catch(const std::exception& error) { [self showError:error]; }
+}
 - (void)curveAction:(id)sender {
     try {
         auto& cb=self.state->callbacks;const auto st=cb.curveState();
@@ -540,6 +554,8 @@ struct WindowState {
     if(!self.state || self.state->stopped || !self.state->callbacks.documentState) return NO;
     if(self.window.attachedSheet) return NO;
     const auto state=self.state->callbacks.documentState();
+    const bool animating=self.state->callbacks.animationState&&self.state->callbacks.animationState().active;
+    if(animating && (item.action==@selector(curveAction:) || item.action==@selector(saveDocument:) || item.action==@selector(saveDocumentAs:))) return NO;
     if(item.action==@selector(curveAction:)) {
         const auto c=self.state->callbacks.curveState();
         if(item.tag==9) return c.canFinish;
@@ -699,6 +715,18 @@ struct WindowState {
         const auto current=cb.instruction();
         if(!current.empty()) self.instructions.stringValue=nativeString(current);
     }
+    if(cb.animationState) {
+        const auto a=cb.animationState();
+        for(NSView* v in self.curveViews)v.hidden=a.active;
+        for(NSView* v in self.animationViews)v.hidden=!a.active;
+        self.animationInfo.stringValue=nativeString(a.status);
+        for(NSButton* b in self.animationButtons) {
+            if(b.tag==0)b.title=a.playing?@"暂停":@"播放";
+            if(b.tag==5)b.title=a.guides?@"隐藏辅助线":@"显示辅助线";
+            if(b.tag==8)b.title=a.night?@"切换日间":@"切换夜间";
+            if(b.tag==9)b.title=a.road?@"结束道路编辑":@"编辑道路";
+        }
+    }
     if(cb.curveState) {
         const auto st=cb.curveState();
         self.curveInfo.stringValue=st.visible?[NSString stringWithFormat:@"%@ · %d 次 · %d 个点%@",st.spline?@"B 样条":@"Bézier",st.degree,st.count,st.point>=0?[NSString stringWithFormat:@"\n当前 P%d",st.point]:@""]:@"曲线参数\n选择曲线工具或已有曲线";
@@ -749,10 +777,12 @@ struct WindowState {
 }
 - (void)tick:(NSTimer*)timer {
     (void)timer;
+    const auto now=std::chrono::steady_clock::now();
+    const double dt=std::chrono::duration<double>(now-self.state->lastTick).count();self.state->lastTick=now;
     if (self.state->stopped || self.window.attachedSheet || NSApp.modalWindow) return;
     try {
         auto& state = *self.state;
-        bool changed = false;
+        bool changed = state.callbacks.onTick && state.callbacks.onTick(dt);
         // Poll on the main thread: no blocking reader survives window shutdown.
         // Bound work per tick so a busy pipe cannot starve mouse/key events.
         for (int batch = 0; batch < 16; ++batch) {
@@ -881,6 +911,22 @@ void runCanvasWindow(graphics::Canvas& canvas, WindowCallbacks callbacks) {
         button(@"完成",9,12,443,68);button(@"撤回点",10,82,443,76);button(@"取消",11,160,443,68);
         controller.curveError=label(@"",16,476,208,32);controller.curveError.textColor=NSColor.systemRedColor;
         controller.instructions=label(@"",16,515,208,80);
+
+        NSMutableArray<NSView*>* curveViews=[NSMutableArray new];
+        for(NSView* child in view.subviews)if(child.frame.origin.y>=258 && child.frame.origin.y<510)[curveViews addObject:child];
+        controller.curveViews=curveViews;
+        controller.animationViews=[NSMutableArray new];controller.animationButtons=[NSMutableArray new];
+        controller.animationInfo=label(@"",16,258,208,38);
+        [controller.animationViews addObject:controller.animationInfo];
+        const auto& animationControls=platform::animationControls();
+        for(std::size_t i=0;i<animationControls.size();++i) {
+            NSButton* b=[NSButton buttonWithTitle:nativeString(animationControls[i].label) target:controller action:@selector(animationAction:)];
+            b.tag=i;b.frame=NSMakeRect(12+(i%2)*110,300+(i/2)*33,106,28);b.font=[NSFont systemFontOfSize:12];
+            [view addSubview:b];[controller.animationViews addObject:b];[controller.animationButtons addObject:b];
+        }
+        heading.frame=NSMakeRect(16,16,125,28);
+        NSButton* animationEntry=[NSButton buttonWithTitle:@"动画演示" target:controller action:@selector(animationAction:)];
+        animationEntry.tag=-1;animationEntry.frame=NSMakeRect(142,16,86,28);[view addSubview:animationEntry];
 
         [controller installMenus];
         app.delegate = controller;
